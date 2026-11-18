@@ -1,17 +1,18 @@
 <div align="center">
 
-# FaceVitals: Contactless & Bias-Robust Physiological Monitoring
-### 2027 IEEE Signal Processing Cup (IEEE ICASSP 2027, New Orleans)
-**Theme:** *Equitable, Edge-Deployable Camera-Based Vital Sign Monitoring*  
+# FaceVitals-SPC v2.0: Unified Spatio-Temporal Physiological Estimation System
+### 2027 IEEE Signal Processing Cup (IEEE ICASSP 2027)
+**Theme:** *Equitable, Edge-Deployable Camera-Based Vital Sign Monitoring (HR, SpO₂, BP)*  
 **Sponsors:** IEEE Signal Processing Society (SPS) & MathWorks, Inc.
 
 [![IEEE SPS Cup](https://img.shields.io/badge/IEEE%20SPS-2027%20Signal%20Processing%20Cup-blue.svg?style=for-the-badge&logo=ieee)](https://signalprocessingsociety.org)
 [![MathWorks Sponsored](https://img.shields.io/badge/MathWorks-MATLAB%20%26%20Simulink-red.svg?style=for-the-badge&logo=mathworks)](https://www.mathworks.com)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue.svg?style=for-the-badge&logo=python)](https://www.python.org/)
 [![PyTorch 2.0+](https://img.shields.io/badge/PyTorch-2.0%2B-EE4C2C.svg?style=for-the-badge&logo=pytorch)](https://pytorch.org/)
-[![Tests](https://img.shields.io/badge/Tests-13%2F13%20Passing-brightgreen.svg?style=for-the-badge&logo=pytest)](file:///tests/test_pipeline.py)
-[![SYZYGY Protocol](https://img.shields.io/badge/SYZYGY%20Audit-100%25%20Verified-success.svg?style=for-the-badge)](file:///scripts/run_syzygy_audit.py)
+[![SYZYGY Protocol](https://img.shields.io/badge/SYZYGY%20SDD%20v2.0-100%25%20Verified-success.svg?style=for-the-badge)](scripts/run_syzygy_audit.py)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](https://opensource.org/licenses/MIT)
+
+> **v2.0 Architectural Upgrade:** Elevates the repository to the unified **FaceVitals-SPC v2.0** specification (`.spec/`): Chromaticity-Preserving LC-MSR (`retinex.py`), Active ITA & Vitiligo Conditioning (`ita.py`), Kalman + Upper-Face Re-ID Target-Locked Tracking (`face_tracker.py`), Skin-Tone-Invariant C7 Occlusion Hard-Zeroing (`occlusion.py`), Hybrid 3D-DSConv + Continuous-Time $\Delta t$-SSM Teacher & Distilled Edge Student with Multi-Task Losses (`trace_student.py`), Differentiable Kubelka–Munk & Windkessel Physics Priors (`biophysical_optics.py`), Online CRLB Variance Floor (`crlb.py`), Confidence-Gated Fallback Router (`harmonic_estimator.py`), Fitzpatrick/Constraint Metric Matrix (`metrics.py`), and Automated Competition `.mat`/`.csv`/`.mp4` Packaging (`mat_exporter.py`).
 
 <p align="center">
   <a href="#-executive-summary">Executive Summary</a> •

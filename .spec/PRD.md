@@ -1,54 +1,84 @@
-# FaceVitals: Product Requirements Document (PRD)
-## 2027 IEEE Signal Processing Cup (ICASSP 2027, New Orleans)
+# Product Requirements Document (PRD)
+## FaceVitals-SPC v2.0 — IEEE ICASSP 2027 Signal Processing Cup
 
-### 1. Executive Summary & Problem Statement
-Contactless physiological monitoring using standard consumer RGB cameras enables remote vital sign assessment without dedicated medical sensors (pulse oximeters, blood pressure cuffs, ECG leads). The 2027 IEEE Signal Processing Cup ("FaceVitals") challenges participants to extract three vital physiological parameters:
-1. **Heart Rate (HR)** [Round 1 Baseline & Beyond]
-2. **Peripheral Oxygen Saturation ($\text{SpO}_2$)** [Round 2 Joint Estimation]
-3. **Blood Pressure (Systolic & Diastolic)** [Round 3 Clinical Validation & Edge Deployment]
-
-The system must operate purely from standard RGB facial video (no NIR, thermal, or contact sensors) across both offline (recorded video) and online (live-stream) modes, and generalize across real-world deployment constraints.
+**Project Slug:** `facevitals-spc-v2`  
+**Memory URI:** `viking://projects/facevitals-spc-v2/spec/prd`  
+**Standard:** SYZYGY SDD v1.0.0 | ASD-STE100 Compliant  
+**Status:** Approved Baseline Specification  
 
 ---
 
-### 2. Quantified Deployment Constraints (Section 2.2)
+## 1. Problem Statement & System Objective
 
-| Constraint Tag | Operating Specification | Physical Phenomenon & Success Criteria |
+Contact physiological monitors (pulse oximeters, ECG leads, oscillometric blood pressure cuffs) require dedicated hardware per vital sign and physical patient contact. In rural clinics, ambulances, disaster zones, and elderly home care, this equipment is often unavailable.
+
+**FaceVitals-SPC v2.0** extracts three clinical vital signs—**Heart Rate (HR)**, **Blood Oxygen Saturation (SpO₂)**, and **Systolic/Diastolic Blood Pressure (SBP/DBP)**—exclusively from standard RGB facial video (no thermal, NIR, or contact sensors at inference). The system must operate in both **offline batch evaluation mode** and **real-time edge streaming mode** on a Raspberry Pi 5 ($\le 20.0\text{ ms}$ per-frame latency), while maintaining equitable performance across all seven IEEE SPC 2027 real-world constraints (**C1–C7**).
+
+### Formal Deprecation of Legacy Baseline
+The legacy BioVision prototype (`App.py` and `ML.py`) is formally deprecated due to five irreversible architectural failures:
+1. **Spatial AC/DC Fallacy:** Computes single-frame spatial standard deviation divided by spatial mean ($RR_\lambda = \sigma_{\text{spatial}} / \mu_{\text{spatial}}$) for Red and Blue channels only. Arterial pulsatility is temporally periodic and spatially coherent ($\sim 10^{-3}$ relative amplitude); spatial variance measures shading, melanin heterogeneity, wrinkles, and sensor noise rather than blood oxygenation.
+2. **Nyquist Aliasing:** Samples 7 frames spaced 5 seconds apart ($f_s = 0.2\text{ Hz}$, $f_{\text{Nyq}} = 0.1\text{ Hz}$), aliasing the entire $0.7\text{–}3.0\text{ Hz}$ cardiac band.
+3. **Destructive Sharpening:** Applies unsharp masking ($1.7 I - 0.7 G_{\sigma=1.2} * I$), amplifying shot noise and C6 wrinkle edges while breaking Beer–Lambert photometric linearity.
+4. **Train–Inference Skew & Hardcoded Bounds:** Applies different forehead crops in training (`ML.py`) vs. inference (`App.py`), hardcodes macOS absolute paths, and applies static YCrCb thresholds ($C_r \in [133, 180], C_b \in [77, 135]$) that reject Fitzpatrick V–VI and vitiligo skin.
+5. **Constraint Failure:** ALT2 Haar cascades and `cvzone` `SelfiSegmentation` (`cutThreshold = 0.8`) fail under C1 low light, C3 multi-face bystanders, and C7 $\ge 40\%$ lower-face masks.
+
+---
+
+## 2. Target Personas & Competition Stakeholders
+
+| Persona | Primary Needs | System Interface |
 | :--- | :--- | :--- |
-| **C1: Low-Light** | Ambient illuminance $\le 50\,\text{lux}$ | Photon shot noise and sensor read noise dominant; must not fail or lose cardiac frequency. |
-| **C2: Skin Tone** | Fitzpatrick types I–VI, objective ITA stratification | Melanin attenuation of shorter wavelengths; per-type error must not deviate beyond tolerance from population mean. Explicit handling of vitiligo depigmentation. |
-| **C3: Multi-Person** | Multi-subject video frames | Automatically detect, isolate, and continuously track designated subject; reject bystander pulse signals. |
-| **C4: Low Resolution** | $\le 640\times 480$ (VGA), stress at $\le 320\times 240$ (QVGA) | System must degrade gracefully, maintaining sub-pixel tracking and ROI trace integration. |
-| **C5: Low Bandwidth** | Bitrate $\le 500\,\text{kbps}$, frame rate $\le 10\,\text{fps}$ | Frame decimation near Nyquist limit ($\approx 6\,\text{fps}$) and MPEG-4 block compression artifacts. |
-| **C6: Aging Skin** | Elderly subjects (ages 60–70+) | Wrinkle micro-shadowing and reduced elasticity; accuracy reported separately for subgroup. |
-| **C7: Masked Face** | $\ge 40\%$ occlusion (surgical mask) | Identifies lower-face occlusion and dynamically re-weights 100% to exposed forehead/periocular ROIs. |
+| **IEEE SPC 2027 Technical Jury** | Reproducible `.mat`/`.csv` artifacts, strict naming compliance, verified C1–C7 metrics, Fitzpatrick fairness proof, rigorous ablations, clear live demo. | Automated submission packager, MATLAB/Simulink scripts, Technical Report, Live RPi 5 Demo. |
+| **Clinical Validation Partner** | Safe uncertainty bounds, zero silent failures on occluded/missing faces, Bland–Altman agreement against pulse oximeter, ECG, and sphygmomanometer. | Real-time FaceVitals Console (`DEEP`/`BLEND`/`FALLBACK`/`ABSTAIN` indicator + 95% CI). |
+| **Remote / Telehealth Patient** | Non-contact monitoring under dim home lighting ($\le 50\text{ lux}$), low-cost VGA/QVGA cameras, $\le 500\text{ kbps}$ links, aging skin (60–70+), masks, and all skin tones (Fitzpatrick I–VI, vitiligo). | Standalone offline Raspberry Pi 5 appliance with webcam input. |
+| **ML & DSP Research Team** | Modular PyTorch training harness integrated with `usmedishetty/SPC-RRU`, deterministic experiment tracking, and 1-to-1 MATLAB/Simulink SIL/PIL export. | Unified repository pipeline + SYZYGY `.spec/` governance. |
 
 ---
 
-### 3. Competition Phases & Deliverables
+## 3. Competition Scope, Rounds & Milestones
 
-#### Round 1: Baseline Heart Rate Extraction (Deadline: 30 November 2026)
-* Extract Heart Rate (HR) in bpm from controlled ($\ge 300\,\text{lux}$, $720\text{p}$, $\ge 30\,\text{fps}$) and uncontrolled video.
-* Explicitly address and evaluate against at least two constraints (C1–C7).
-* Submission artifacts:
-  - Technical report in IEEE conference format.
-  - `process_round1.m` / Python processing script.
-  - `Round1_Baseline_None.mat` and constrained `.mat` containers.
-  - Synchronized `reference_signal.csv` and `processed_output.csv`.
-
-#### Round 2: Two-Parameter Extraction (HR + $\text{SpO}_2$) (Deadline: 16 January 2027)
-* Joint estimation of HR and $\text{SpO}_2$ from RGB video.
-* Quantitative comparison against clinical pulse oximetry.
-
-#### Round 3: Three-Parameter Clinical System & Live Edge Demo (May 2027, ICASSP)
-* Simultaneous estimation of HR, $\text{SpO}_2$, SBP, and DBP.
-* Real-time demonstration on target edge platform (Raspberry Pi 4/5) under $\ge 2$ stress constraints.
+| Phase | Deadline | Core Functional Scope | Mandatory Deliverables |
+| :--- | :--- | :--- | :--- |
+| **Round 1** | 30 Nov 2026 | **HR Extraction** under controlled baseline ($\ge 300\text{ lux}$, $1280\times 720$, $\ge 30\text{ fps}$) + all constrained profiles (C1–C7). | Technical report, code (`process_round1`), PPT, demo video, `/Round1_Baseline/` `.mat` + `.csv` + `.mp4`, IRB/dataset attestation. |
+| **Round 2** | 16 Jan 2027 | **Joint HR + SpO₂ Extraction** retaining all Round 1 constraints without regression; Kubelka–Munk physics regularization + Fitzpatrick fairness proof. | Technical report, code (`process_round2`), PPT, demo video, `/Round2_HR_SpO2/` + `/Round3_Constrained/` artifacts. |
+| **Round 3 (Final)** | 16–21 May 2027 (ICASSP) | **Full HR + SpO₂ + BP System** running live on Raspberry Pi 5 edge hardware with clinical validation against oximeter, ECG, and sphygmomanometer. | Live edge hardware setup, `/Round4_FullSystem_Clinical/` artifacts, `benchmark_comparison.csv`, live-stream logs, final presentation. |
 
 ---
 
-### 4. Evaluation Metrics (Section 6)
-1. **Mean Absolute Error (MAE):** $\frac{1}{N}\sum |y_i - \hat{y}_i|$
-2. **Root Mean Square Error (RMSE):** $\sqrt{\frac{1}{N}\sum (y_i - \hat{y}_i)^2}$
-3. **Pearson Correlation ($r$):** Covariance over product of standard deviations.
-4. **Bland–Altman 95% Limits of Agreement (LoA):** $\bar{d} \pm 1.96 \cdot s_d$ with repeated-measures cluster bootstrap.
-5. **C2 Fairness Criterion:** Two-One-Sided Equivalence Test (TOST) bound and Worst-Stratum MAE.
+## 4. Functional Requirements Matrix (Constraints C1–C7)
+
+| ID | Constraint | Quantitative Specification | Mandatory Architectural Requirement |
+| :--- | :--- | :--- | :--- |
+| **FR-C1** | Low-Light Operation | $\le 50\text{ lux}$ at face, fixed exposure | Lux-Conditioned Chromaticity-Preserving MSR (LC-MSR) + Poisson/Gaussian noise augmentation. |
+| **FR-C2** | Skin Tone & Dermatology | Fitzpatrick I–VI, Von Luschan, vitiligo | Zero hardcoded RGB/YCrCb masks; CIE Lab ITA FiLM conditioning + vitiligo gradient gating + $\mathcal{L}_{\text{fair}}$. |
+| **FR-C3** | Multi-Face Tracking | Lock designated target, reject bystanders | Anchor-free upper-face detector + Kalman filter + 128-D upper-face Re-ID cosine gating (0 IDSW). |
+| **FR-C4** | Low Camera Resolution | $\le 640\times 480$ (VGA) and $\le 320\times 240$ (QVGA) | Multi-scale FPN spatial pooling + H.264/MPEG-4 CRF compression training augmentation. |
+| **FR-C5** | Low Bandwidth / Remote | $\le 500\text{ kbps}$, $\le 10\text{ fps}$, offline mode | Continuous-time $\Delta t$-parameterized Causal SSM + harmonic comb anti-aliasing; 100% on-device execution. |
+| **FR-C6** | Aging Skin (60–70+) | Deep wrinkles, reduced arterial elasticity | Bilateral diffuse/texture split + InfoNCE/HSIC contrastive texture disentanglement; separate cohort reporting. |
+| **FR-C7** | Masked-Face Operation | $\ge 40\%$ lower-face occlusion | Per-ROI occlusion classifier + explicit lower-face zeroing + dynamic softmax reweighting to forehead/periocular zones. |
+
+---
+
+## 5. Quantified Success Metrics (KPIs)
+
+| Metric Category | Metric | Controlled Target | Constrained Target (C1–C7) |
+| :--- | :--- | :---: | :---: |
+| **Heart Rate (R1–R3)** | MAE / RMSE | $\le 2.5\text{ bpm}$ / $\le 3.5\text{ bpm}$ | $\le 4.5\text{ bpm}$ / $\le 6.0\text{ bpm}$ |
+| **SpO₂ (R2–R3)** | RMSE / MAE | $\le 2.0\%$ / $\le 1.5\%$ | $\le 2.5\%$ (ISO 80601-2-61 $\le 4.0\%$ ceiling) |
+| **Blood Pressure (R3)** | SBP & DBP MAE / SD | $\le 5.0\text{ mmHg}$ / $\le 8.0\text{ mmHg}$ | $\le 7.0\text{ mmHg}$ / $\le 10.0\text{ mmHg}$ (IEEE 1708 aligned) |
+| **Demographic Fairness (C2)** | Fitzpatrick Gap $\Delta_{\text{Fitz}} = \max_g \text{MAE}_g - \min_g \text{MAE}_g$ | HR $\le 1.0\text{ bpm}$; SpO₂ $\le 0.8\%$ | HR $\le 1.5\text{ bpm}$; SpO₂ $\le 1.0\%$ |
+| **Tracking Integrity (C3)** | Target Identity Switches (IDSW) | $0$ | $0$ across bystander crossing stress tests |
+| **Uncertainty Calibration** | 95% CRLB-Floored CI Empirical Coverage | $92\%\text{–}98\%$ | $92\%\text{–}98\%$; Zero silent failures |
+| **Edge Latency (RPi 5)** | End-to-End Per-Frame Wall-Clock Latency | p50 $\le 14.0\text{ ms}$ | p95 $\le 20.0\text{ ms}$ ($\ge 50\text{ fps}$ headroom) |
+
+---
+
+## 6. Datasets & Ethical Governance
+
+1. **Organizer Clinical Dataset:** Sri Ramachandra Hospital recordings (Ethical clearance `IEC/23/FEB/177/08`; Controlled, Hospital, and Low Light splits; Tasks 1–3; HR, BP, SpO₂, Temp). Requires signed copyright/legal agreement and self-attestation form.
+2. **Public Datasets (Annexure 1 & Approved Equivalents):**
+   - **UBFC-rPPG (Set 1 & Set 2):** 8 + 42 videos ($640\times 480$, documented as C4 low-res), PPG, HR, SpO₂ (`gtdump.xmp`).
+   - **AiPEX Lab rPPG Biases:** 88 subjects across India and Sierra Leone (Fitzpatrick diversity benchmark, forehead + cheek ROIs).
+   - **PURE / VIPL-HR / MCD-rPPG:** Permitted supplementary training/validation cohorts when cited and documented.
+3. **Custom Team Dataset (Optional):** Strictly requires Institutional Review Board (IRB) approval, informed participant consent, lux meter logging, Fitzpatrick/ITA rating, and age-band metadata submitted in Round 1.
+
