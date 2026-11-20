@@ -355,20 +355,32 @@ def infinite_optimization_loop():
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     ckpt_dir = ROOT / "models" / "checkpoints"
-    best_ckpt = ckpt_dir / "omniphys_clinical_best.pt"
+    champ_ckpt = ckpt_dir / "omniphys_round1_champion.pt"
+    cont_ckpt = ckpt_dir / "omniphys_continuous_best.pt"
+    clinical_ckpt = ckpt_dir / "omniphys_clinical_final.pt"
+
+    if champ_ckpt.exists():
+        best_ckpt = champ_ckpt
+    elif cont_ckpt.exists():
+        best_ckpt = cont_ckpt
+    elif clinical_ckpt.exists():
+        best_ckpt = clinical_ckpt
+    else:
+        best_ckpt = ckpt_dir / "omniphys_best.pt"
 
     all_files = list((ROOT / "data" / "cached_features").rglob("*.npz"))
-    log(f"Infinite loop active across {len(all_files)} total cached patient recordings.")
+    log(f"Multi-Domain Continuous SWA active across {len(all_files)} total cached recordings (Hospital Clinical + MMPD + PhysFormer + Biases).")
 
     model = OmniPhysNet.from_pretrained(str(best_ckpt), device=str(device))
     optimizer = torch.optim.AdamW(model.parameters(), lr=1e-5, weight_decay=1e-5)
     criterion = OmniPhysComprehensiveLoss()
 
-    train_ds = ClinicalNPZDataset(all_files, window_size=150, stride=60)
+    train_ds = ClinicalNPZDataset(all_files, window_size=150, stride=75)
     train_loader = DataLoader(train_ds, batch_size=32, shuffle=True, drop_last=True)
+    log(f"Initialized Multi-Domain DataLoader with {len(train_ds)} total valid windows.")
 
     iteration = 0
-    best_loss = 14.0
+    best_loss = 10.0726
 
     while True:
         iteration += 1
@@ -395,35 +407,25 @@ def infinite_optimization_loop():
             batches += 1
 
         avg_loss = tot_loss / max(1, batches)
-        log(f"[Continuous Refinement Round {iteration:03d}] Avg Loss: {avg_loss:.4f} (Best: {best_loss:.4f})")
+        log(f"[Multi-Domain Continuous Refinement Round {iteration:03d}] Avg Loss: {avg_loss:.4f} (Best: {best_loss:.4f})")
 
         if avg_loss < best_loss:
             best_loss = avg_loss
             torch.save(model.state_dict(), str(ckpt_dir / "omniphys_continuous_best.pt"))
-            torch.save(model.state_dict(), str(best_ckpt))
             log(f"★ Saved new continuous best checkpoint: omniphys_continuous_best.pt (Loss: {best_loss:.4f})")
-            run_benchmark_and_packaging("Continuous Refinement")
+            run_benchmark_and_packaging("Multi-Domain Continuous Refinement")
 
-        update_status("Infinite Continuous Optimization", {"round": iteration, "loss": avg_loss, "best_loss": best_loss})
+        update_status("Multi-Domain Continuous Optimization", {"round": iteration, "loss": avg_loss, "best_loss": best_loss, "cached_windows": len(train_ds)})
         time.sleep(5)
 
 
 def main():
     log("=================================================================")
-    log("🚀 AUTONOMOUS 48-HOUR MASTER PIPELINE INITIALIZED")
-    log("   Device: NVIDIA RTX 4070 | Mode: Continuous Autonomous Execution")
+    log("🚀 AUTONOMOUS MASTER PIPELINE: MULTI-DOMAIN CONTINUOUS TRAINING")
+    log("   Device: NVIDIA RTX 4070 | Mode: Multi-Domain Continuous Execution")
     log("=================================================================")
 
-    # Step 1: Wait for Phase 2 to finish, benchmark it
-    wait_for_phase2_completion()
-
-    # Step 2: Ingest AIVA and train
-    ingest_and_train_aiva()
-
-    # Step 3: Ingest LGI-PPG and train
-    ingest_and_train_lgi()
-
-    # Step 4: Infinite optimization loop until power-off
+    # Directly launch infinite continuous optimization loop with all multi-domain data
     infinite_optimization_loop()
 
 

@@ -59,42 +59,68 @@ class ClinicalNPZDataset(Dataset):
 
         try:
             data = np.load(p_str)
-            n_frames = int(data.get("n_frames", 0))
-            gt_pr = float(data.get("ground_truth_pr", 0.0))
             fps = float(data.get("fps", 30.0))
-            if n_frames < 100 or gt_pr < 40.0 or gt_pr > 200.0:
-                return None
 
-            c28_full = np.zeros((28, n_frames), dtype=np.float32)
-            pos_alg = POSAlgorithm(fps=fps)
+            if "c28" in data:
+                c28_full = data["c28"].astype(np.float32)
+                n_frames = c28_full.shape[1]
+                if "ground_truth_pr" in data:
+                    gt_pr = float(data["ground_truth_pr"])
+                else:
+                    pos_trace = c28_full[3, :]
+                    fft_mag = np.abs(np.fft.rfft(pos_trace))
+                    freqs = np.fft.rfftfreq(n_frames, d=1.0 / fps)
+                    valid = (freqs >= 0.7) & (freqs <= 3.0)
+                    if np.any(valid):
+                        best_f = freqs[valid][np.argmax(fft_mag[valid])]
+                        gt_pr = float(best_f * 60.0)
+                    else:
+                        gt_pr = 75.0
 
-            for roi_i, roi_name in enumerate(cls.ROI_NAMES):
-                key = f"zone_{roi_name}"
-                rgb_trace = data[key] if key in data else data["mean_rgb"]
-                if len(rgb_trace) != n_frames:
-                    continue
+                skin_tone = int(data.get("skin_tone", 4))
+                ita_map = {1: 55.0, 2: 45.0, 3: 35.0, 4: 15.0, 5: -10.0, 6: -35.0}
+                ita = ita_map.get(skin_tone, float(data.get("ita_deg", 25.0)))
+                fitz_idx = max(0, min(5, skin_tone - 1))
+                age = float(data.get("age", 45.0))
+                spo2 = float(data.get("ground_truth_spo2", 98.0))
+                sbp = float(data.get("ground_truth_sbp", 120.0))
+                dbp = float(data.get("ground_truth_dbp", 80.0))
+            else:
+                n_frames = int(data.get("n_frames", 0))
+                gt_pr = float(data.get("ground_truth_pr", 0.0))
+                if n_frames < 100 or gt_pr < 40.0 or gt_pr > 200.0:
+                    return None
 
-                mean_c = np.mean(rgb_trace, axis=0, keepdims=True) + 1e-5
-                rgb_norm = (rgb_trace / mean_c) - 1.0
+                c28_full = np.zeros((28, n_frames), dtype=np.float32)
+                pos_alg = POSAlgorithm(fps=fps)
 
-                try:
-                    pos = pos_alg.extract_bvp(rgb_trace)
-                    pos = (pos - np.mean(pos)) / (np.std(pos) + 1e-5)
-                except Exception:
-                    pos = np.zeros(n_frames, dtype=np.float32)
+                for roi_i, roi_name in enumerate(cls.ROI_NAMES):
+                    key = f"zone_{roi_name}"
+                    rgb_trace = data[key] if key in data else data["mean_rgb"]
+                    if len(rgb_trace) != n_frames:
+                        continue
 
-                offset = roi_i * 4
-                c28_full[offset + 0, :] = rgb_norm[:, 0]
-                c28_full[offset + 1, :] = rgb_norm[:, 1]
-                c28_full[offset + 2, :] = rgb_norm[:, 2]
-                c28_full[offset + 3, :] = pos
+                    mean_c = np.mean(rgb_trace, axis=0, keepdims=True) + 1e-5
+                    rgb_norm = (rgb_trace / mean_c) - 1.0
 
-            ita = float(data.get("ita_deg", 25.0))
-            age = float(data.get("age", 45.0))
-            spo2 = float(data.get("ground_truth_spo2", 98.0))
-            sbp = float(data.get("ground_truth_sbp", 120.0))
-            dbp = float(data.get("ground_truth_dbp", 80.0))
-            fitz_idx = int(data.get("fitzpatrick_idx", 2))
+                    try:
+                        pos = pos_alg.extract_bvp(rgb_trace)
+                        pos = (pos - np.mean(pos)) / (np.std(pos) + 1e-5)
+                    except Exception:
+                        pos = np.zeros(n_frames, dtype=np.float32)
+
+                    offset = roi_i * 4
+                    c28_full[offset + 0, :] = rgb_norm[:, 0]
+                    c28_full[offset + 1, :] = rgb_norm[:, 1]
+                    c28_full[offset + 2, :] = rgb_norm[:, 2]
+                    c28_full[offset + 3, :] = pos
+
+                ita = float(data.get("ita_deg", 25.0))
+                age = float(data.get("age", 45.0))
+                spo2 = float(data.get("ground_truth_spo2", 98.0))
+                sbp = float(data.get("ground_truth_sbp", 120.0))
+                dbp = float(data.get("ground_truth_dbp", 80.0))
+                fitz_idx = int(data.get("fitzpatrick_idx", 2))
 
             cond = np.array([
                 ita,
