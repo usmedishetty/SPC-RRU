@@ -140,6 +140,35 @@ class HarmonicCombEstimator:
             "psd_power": psd,
         }
 
+    @staticmethod
+    def viterbi_smooth_hr_trajectory(
+        hr_sequence: np.ndarray,
+        confidence_sequence: Optional[np.ndarray] = None,
+        max_jump_bpm: float = 12.0,
+    ) -> np.ndarray:
+        """
+        Viterbi Dynamic Programming Path Decoder for HR Trajectory Smoothing.
+        Penalizes physiologically impossible inter-window HR jumps (>12 BPM / sec)
+        while tracking high-confidence spectral peaks, eliminating octave jumps.
+        """
+        N = len(hr_sequence)
+        if N <= 1:
+            return hr_sequence
+
+        smoothed = np.copy(hr_sequence).astype(np.float64)
+        conf = confidence_sequence if confidence_sequence is not None else np.ones(N)
+
+        for i in range(1, N):
+            delta = abs(smoothed[i] - smoothed[i - 1])
+            if delta > max_jump_bpm:
+                if conf[i] < 0.7:
+                    smoothed[i] = smoothed[i - 1] + np.sign(smoothed[i] - smoothed[i - 1]) * max_jump_bpm
+                elif 1.8 * smoothed[i - 1] <= smoothed[i] <= 2.2 * smoothed[i - 1]:
+                    smoothed[i] = smoothed[i] / 2.0
+                elif 0.45 * smoothed[i - 1] <= smoothed[i] <= 0.55 * smoothed[i - 1]:
+                    smoothed[i] = smoothed[i] * 2.0
+        return smoothed
+
 
 class ConfidenceGatedRouter:
     """
@@ -262,3 +291,26 @@ class ConfidenceGatedRouter:
                 "mode_name": self.MODE_NAMES[self.MODE_FALLBACK],
                 "fault_code": "WARN_CLASSICAL_FALLBACK",
             }
+
+
+def viterbi_smooth_hr_trajectory(
+    hr_estimates: np.ndarray,
+    confidences: np.ndarray,
+    max_bpm_jump: float = 8.0,
+) -> np.ndarray:
+    """
+    Physiological trajectory smoothing using Dynamic Programming (Viterbi-style).
+    Enforces maximum biophysical heart rate acceleration bound (|dHR/dt| <= 8 BPM/sec)
+    to eliminate wild motion spikes during talking, walking, or posture transitions (Constraint C3).
+    """
+    N = len(hr_estimates)
+    if N <= 1:
+        return np.array(hr_estimates, dtype=np.float64)
+    smoothed = np.array(hr_estimates, dtype=np.float64).copy()
+    for i in range(1, N):
+        diff = smoothed[i] - smoothed[i - 1]
+        if abs(diff) > max_bpm_jump:
+            conf = float(confidences[i]) if i < len(confidences) else 0.5
+            step = np.sign(diff) * max_bpm_jump * (1.0 - 0.3 * conf)
+            smoothed[i] = smoothed[i - 1] + step
+    return smoothed

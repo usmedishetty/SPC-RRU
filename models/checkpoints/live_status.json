@@ -1,0 +1,21 @@
+{
+  "timestamp": "2026-11-19T13:53:45.932114",
+  "iteration": 915,
+  "gpu": {
+    "gpu_name": "NVIDIA GeForce RTX 4070",
+    "temp_c": 48,
+    "util_pct": 10,
+    "vram_used_mb": 1287,
+    "vram_total_mb": 12282
+  },
+  "datasets": {
+    "ubfc_completed_subjects": 0,
+    "ubfc_total_raw_gb": 0.0
+  },
+  "checkpoints": {
+    "total_checkpoints": 2,
+    "latest_checkpoint": "omniphys_best.pt",
+    "latest_update_iso": "2026-11-18T21:34:31.553651"
+  },
+  "status": "HEALTHY_TRAINING_MONITORING"
+}

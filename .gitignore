@@ -43,8 +43,18 @@ slprj/
 *.mp4
 *.avi
 *.mov
-submission_package/
+!results/submission_package/*.mp4
 submission_output/
+submission_test_out/
+
+# External repos & Logs
+external/
+logs/
+
+# Large Pretrained Weights & Intermediate Rolling Checkpoints
+models/pretrained/*.pt
+models/checkpoints/omniphys_latest.pt
+models/checkpoints/*_backup*.pt
 
 # OS / Editor Artifacts
 .DS_Store
@@ -52,3 +62,8 @@ Thumbs.db
 .idea/
 .vscode/
 *.swp
+
+# Datasets & Competitor Benchmarks
+data/
+competitors/
+sp_cup_training_files/

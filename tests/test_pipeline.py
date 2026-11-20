@@ -21,6 +21,9 @@ from src.preprocessing.degradation import PhysicalDegradationSimulator
 from src.classical.filter_bank import PhysiologicalFilterBank
 from src.classical.rppg_pos import POSAlgorithm
 from src.classical.rppg_chrom import CHROMAlgorithm
+from src.classical.rppg_lgi import LGIAlgorithm
+from src.classical.rppg_pbv import PBVAlgorithm
+from src.preprocessing.evm import EulerianVideoMagnifier
 from src.classical.harmonic_estimator import HarmonicCombEstimator, ConfidenceGatedRouter
 from src.evaluation.metrics import ClinicalMetricsEngine
 from src.evaluation.crlb import CRLBFeasibilityCalculator, CRLBVarianceFloor
@@ -290,3 +293,38 @@ def test_metrics_fairness_and_mat_bundle_export(tmp_path):
     SubmissionMATExporter.export_mat(out_file, video, roi_data, ref, proc, metrics, params)
     val = SubmissionMATExporter.validate_mat(out_file)
     assert val["valid"] is True and val["num_frames"] == 30
+
+
+def test_lgi_pbv_and_evm_algorithms(tmp_path):
+    # Test LGI & PBV on synthetic RGB traces
+    t = np.linspace(0, 5, 150)
+    pulse = 3.0 * np.sin(2 * np.pi * 1.2 * t)
+    rgb_trace = np.column_stack([
+        140 + pulse * 0.5,
+        160 + pulse,
+        200 + pulse * 0.8,
+    ])
+    
+    bvp_lgi = LGIAlgorithm.extract_bvp(rgb_trace)
+    assert len(bvp_lgi) == 150
+    assert np.all(np.isfinite(bvp_lgi))
+    
+    bvp_pbv = PBVAlgorithm.extract_bvp(rgb_trace)
+    assert len(bvp_pbv) == 150
+    assert np.all(np.isfinite(bvp_pbv))
+    
+    # Test EVM on a short synthetic video
+    vid_in = str(tmp_path / "evm_in.mp4")
+    vid_out = str(tmp_path / "evm_out.mp4")
+    import cv2
+    fourcc = cv2.VideoWriter_fourcc(*'mp4v')
+    out = cv2.VideoWriter(vid_in, fourcc, 30.0, (64, 64))
+    for i in range(30):
+        frame = np.full((64, 64, 3), [120, 140, 180], dtype=np.uint8)
+        out.write(frame)
+    out.release()
+    
+    evm = EulerianVideoMagnifier(lowcut_hz=0.7, highcut_hz=3.0, amplification_factor=10.0, pyramid_levels=2)
+    res = evm.magnify_video(vid_in, vid_out, fps_override=30.0)
+    assert res is True
+    assert os.path.exists(vid_out)

@@ -1,0 +1,12 @@
+{
+  "epoch": 50,
+  "total_epochs": 50,
+  "train_loss": 12.9535,
+  "val_mae": 11.4,
+  "best_val_mae": 11.35,
+  "total_clinical_subjects": 192,
+  "train_windows": 2010,
+  "val_windows": 367,
+  "is_best": false,
+  "timestamp": 1795088913.9280972
+}

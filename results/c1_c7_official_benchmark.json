@@ -1,0 +1,82 @@
+{
+  "Baseline": {
+    "name": "Baseline (Ideal)",
+    "description": "Clean 30 fps, 100 lux, no occlusion, youth/adult",
+    "mae_bpm": 25.28,
+    "rmse_bpm": 29.02,
+    "pearson_r": 0.231,
+    "coverage_pct": 100.0,
+    "mean_conf": 0.25,
+    "evaluated_windows": 757
+  },
+  "C1": {
+    "name": "C1: Low Light (<=50 lux)",
+    "description": "Photopic degradation down to 20 lux, Retinex MSR active",
+    "mae_bpm": 72.4,
+    "rmse_bpm": 74.15,
+    "pearson_r": 0.011,
+    "coverage_pct": 100.0,
+    "mean_conf": 0.36,
+    "evaluated_windows": 757
+  },
+  "C2": {
+    "name": "C2: Dark Skin (Fitzpatrick V-VI)",
+    "description": "Melanin absorption, ITA <= -30 deg, ITA-FiLM active",
+    "mae_bpm": 25.13,
+    "rmse_bpm": 28.9,
+    "pearson_r": 0.223,
+    "coverage_pct": 100.0,
+    "mean_conf": 0.25,
+    "evaluated_windows": 757
+  },
+  "C3": {
+    "name": "C3: Motion & Bystanders",
+    "description": "Walking protocol + Viterbi acceleration bounded <= 8 BPM/s",
+    "mae_bpm": 25.28,
+    "rmse_bpm": 29.02,
+    "pearson_r": 0.231,
+    "coverage_pct": 100.0,
+    "mean_conf": 0.25,
+    "evaluated_windows": 757
+  },
+  "C4": {
+    "name": "C4: Low Resolution (QVGA)",
+    "description": "320x240 spatial downsampling, bilateral diffuse filter",
+    "mae_bpm": 25.28,
+    "rmse_bpm": 29.02,
+    "pearson_r": 0.231,
+    "coverage_pct": 100.0,
+    "mean_conf": 0.25,
+    "evaluated_windows": 757
+  },
+  "C5": {
+    "name": "C5: Low FPS & Low Bitrate",
+    "description": "10 fps decimation, H.264 GOP notch filter active (2.5 Hz)",
+    "mae_bpm": 27.71,
+    "rmse_bpm": 31.38,
+    "pearson_r": 0.175,
+    "coverage_pct": 100.0,
+    "mean_conf": 0.26,
+    "evaluated_windows": 757
+  },
+  "C6": {
+    "name": "C6: Aging Skin (60-77 yrs)",
+    "description": "Elderly patient cohort from Sri Ramachandra TB ward",
+    "mae_bpm": 21.24,
+    "rmse_bpm": 24.02,
+    "pearson_r": 0.485,
+    "coverage_pct": 100.0,
+    "mean_conf": 0.23,
+    "evaluated_windows": 101
+  },
+  "C7": {
+    "name": "C7: Surgical Mask (>=40%)",
+    "description": "Lower face occluded, Tri-Zone dynamic weight to forehead+temples",
+    "mae_bpm": 20.0,
+    "rmse_bpm": 23.98,
+    "pearson_r": 0.228,
+    "coverage_pct": 100.0,
+    "mean_conf": 0.25,
+    "evaluated_windows": 757
+  }
+}

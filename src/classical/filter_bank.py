@@ -54,3 +54,24 @@ class PhysiologicalFilterBank:
     def reset(self):
         """Resets internal filter delay states."""
         self.zi = sosfilt_zi(self.sos)
+
+    @staticmethod
+    def remove_codec_gop_flicker(signal: np.ndarray, fps: float) -> np.ndarray:
+        """
+        Removes H.264 P-B-B-B video codec quantization flicker.
+        Under Constraint C5 (<=10 fps, 500 kbps), 4-frame GOP cycles create a strong
+        artificial color pulse spike at exactly fps / 4.0 = 2.5 Hz (150 bpm).
+        Applies a narrow IIR notch filter to suppress this encoder artifact.
+        """
+        if fps > 15.0 or len(signal) < 16:
+            return signal
+        from scipy.signal import iirnotch, filtfilt
+        f0_codec = fps / 4.0  # 2.5 Hz at 10 fps
+        nyq = fps / 2.0
+        if 0 < f0_codec < nyq - 0.2:
+            try:
+                b_notch, a_notch = iirnotch(f0_codec, Q=20.0, fs=fps)
+                return filtfilt(b_notch, a_notch, signal)
+            except Exception:
+                return signal
+        return signal

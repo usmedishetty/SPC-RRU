@@ -13,7 +13,14 @@ from .biophysical_optics import (
     DifferentiableWindkesselPrior,
 )
 
+from .omniphys import (
+    OmniPhysNet,
+    OmniPhysComprehensiveLoss,
+)
+
 __all__ = [
+    "OmniPhysNet",
+    "OmniPhysComprehensiveLoss",
     "CausalConv1dBlock",
     "CausalDepthwiseConv1dBlock",
     "ContinuousTimeDiagonalSSM",
@@ -25,3 +32,4 @@ __all__ = [
     "DifferentiableKubelkaMunkPrior",
     "DifferentiableWindkesselPrior",
 ]
+
