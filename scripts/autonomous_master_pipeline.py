@@ -17,6 +17,7 @@ import shutil
 import urllib.request
 import ssl
 import zipfile
+import threading
 from pathlib import Path
 from typing import Dict, Any, List
 
@@ -415,17 +416,42 @@ def infinite_optimization_loop():
             log(f"★ Saved new continuous best checkpoint: omniphys_continuous_best.pt (Loss: {best_loss:.4f})")
             run_benchmark_and_packaging("Multi-Domain Continuous Refinement")
 
-        update_status("Multi-Domain Continuous Optimization", {"round": iteration, "loss": avg_loss, "best_loss": best_loss, "cached_windows": len(train_ds)})
+        # Dynamically inject newly ingested recordings into DataLoader every 5 iterations
+        if iteration % 5 == 0:
+            current_files = list((ROOT / "data" / "cached_features").rglob("*.npz"))
+            if len(current_files) > len(all_files):
+                log(f"★ Ingestion worker added {len(current_files) - len(all_files)} new recordings! Dynamically injecting into training pool...")
+                all_files = current_files
+                train_ds = ClinicalNPZDataset(all_files, window_size=150, stride=75)
+                train_loader = DataLoader(train_ds, batch_size=32, shuffle=True, drop_last=True)
+                log(f"★ Multi-Domain DataLoader refreshed: {len(train_ds)} total valid windows across {len(all_files)} recordings.")
+
+        update_status("Multi-Domain Continuous Optimization", {
+            "round": iteration,
+            "loss": avg_loss,
+            "best_loss": best_loss,
+            "cached_windows": len(train_ds),
+            "total_recordings": len(all_files),
+        })
         time.sleep(5)
 
 
 def main():
     log("=================================================================")
-    log("🚀 AUTONOMOUS MASTER PIPELINE: MULTI-DOMAIN CONTINUOUS TRAINING")
-    log("   Device: NVIDIA RTX 4070 | Mode: Multi-Domain Continuous Execution")
+    log("🚀 AUTONOMOUS MASTER PIPELINE: MULTI-DOMAIN CONTINUOUS TRAINING & INGESTION")
+    log("   Device: NVIDIA RTX 4070 | Mode: Multi-Domain Continuous Execution (6+ Hours)")
     log("=================================================================")
 
-    # Directly launch infinite continuous optimization loop with all multi-domain data
+    # Launch asynchronous background dataset ingestion worker
+    try:
+        from scripts.continuous_dataset_ingestion import run_full_continuous_ingestion
+        ingestion_thread = threading.Thread(target=run_full_continuous_ingestion, daemon=True)
+        ingestion_thread.start()
+        log("Started background continuous dataset ingestion thread for 5 datasets.")
+    except Exception as e:
+        log(f"Could not start background ingestion thread: {e}")
+
+    # Directly launch infinite continuous optimization loop with dynamic live injection
     infinite_optimization_loop()
 
 
