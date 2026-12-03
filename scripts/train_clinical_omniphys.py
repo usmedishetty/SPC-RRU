@@ -681,11 +681,12 @@ def _split_within_pool(pool_files: List[Path], fold_idx: int, n_folds: int = 5) 
         gid = get_subject_group_id(p)
         dom = gid.split("_", 1)[0]
         groups_by_dom.setdefault(dom, {}).setdefault(gid, []).append(p)
-    rng = np.random.default_rng(777)
     tr, iv = [], []
     for dom in sorted(groups_by_dom.keys()):
         d_groups = groups_by_dom[dom]
         keys = sorted(d_groups.keys())
+        dom_seed = 777 + sum(ord(ch) * (i + 1) for i, ch in enumerate(dom))
+        rng = np.random.default_rng(dom_seed)
         perm = rng.permutation(len(keys))
         fold_keys = set(keys[perm[i]] for i in range(len(keys)) if (i % n_folds) == fold_idx)
         for k, ps in d_groups.items():
@@ -766,7 +767,7 @@ def run_training_loop(
         iv_c1_ds = ClinicalNPZDataset(org_iv, window_size=CANONICAL_WINDOW, stride=90, augment=False, eval_stress_mode="C1")
         iv_c5_ds = ClinicalNPZDataset(org_iv, window_size=CANONICAL_WINDOW, stride=90, augment=False, eval_stress_mode="C5")
         iv_c7_ds = ClinicalNPZDataset(org_iv, window_size=CANONICAL_WINDOW, stride=90, augment=False, eval_stress_mode="C7")
-        iv_mcd_ds = ClinicalNPZDataset(mcd_iv, window_size=CANONICAL_WINDOW, stride=180, augment=False) if mcd_iv else None
+        iv_mcd_ds = ClinicalNPZDataset(mcd_iv, window_size=CANONICAL_WINDOW, stride=600, augment=False) if mcd_iv else None
         iv_ubfc_ds = ClinicalNPZDataset(ubfc_iv, window_size=CANONICAL_WINDOW, stride=90, augment=False) if ubfc_iv else None
 
         def _dom(fp: str) -> str:
@@ -775,7 +776,7 @@ def run_training_loop(
             if "organizer" in fp: return "org"
             return "bias"
 
-        dom_ratios = {"org": 0.28, "ubfc": 0.24, "bias": 0.20, "mcd": 0.28}
+        dom_ratios = {"org": 0.34, "ubfc": 0.24, "bias": 0.18, "mcd": 0.24}
         dom_tags = [_dom(s["file"]) for s in train_ds.samples]
         counts = {d: max(1, dom_tags.count(d)) for d in dom_ratios}
         sample_weights = torch.tensor([dom_ratios[d] / counts[d] for d in dom_tags], dtype=torch.double)
@@ -854,7 +855,8 @@ def run_training_loop(
         if best_fold_comp < overall_best_comp and fold_ckpt.exists():
             overall_best_comp = best_fold_comp
             best_payload = torch.load(str(fold_ckpt), map_location="cpu", weights_only=True)
-            for cp in (best_alias_path, quality_ckpt_path, cont_ckpt_path):
+            targets = (best_alias_path,) if save_tag else (best_alias_path, quality_ckpt_path, cont_ckpt_path)
+            for cp in targets:
                 torch.save(best_payload, str(cp))
 
     print(
