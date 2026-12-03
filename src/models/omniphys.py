@@ -114,7 +114,7 @@ class CrossZoneVascularEncoder(nn.Module):
         self.ch_per_zone = ch_per_zone
         self.zone_dim = zone_dim
         self.use_cm_chrom = bool(use_cm_chrom)
-        eff_in_ch = ch_per_zone + 4 if self.use_cm_chrom else ch_per_zone
+        eff_in_ch = ch_per_zone + 1 if self.use_cm_chrom else ch_per_zone
 
         # Shared multi-scale temporal stem across all 7 zones
         self.z_conv1 = nn.Conv1d(eff_in_ch, zone_dim, kernel_size=5, padding=2)
@@ -168,7 +168,8 @@ class CrossZoneVascularEncoder(nn.Module):
         xz = xz.view(B, self.n_zones, self.ch_per_zone, T)
         xz = xz - xz.mean(dim=-1, keepdim=True)
 
-        # Dynamically append CHROM (de Haan 2013) + common-mode motion-nulled RGB if v3 enabled
+        # Dynamically append CHROM (de Haan 2013) orthogonal chrominance per facial zone
+        # without subtracting median across zones so low-SNR in-phase clinical pulse survives.
         if self.use_cm_chrom:
             r, g, b = xz[:, :, 0, :], xz[:, :, 1, :], xz[:, :, 2, :]
             xs = 3.0 * r - 2.0 * g
@@ -177,9 +178,7 @@ class CrossZoneVascularEncoder(nn.Module):
             chrom_raw = xs - alpha * ys
             chrom_raw = chrom_raw - chrom_raw.mean(dim=-1, keepdim=True)
             chrom_ch = chrom_raw / (torch.std(chrom_raw, dim=-1, keepdim=True) + 1e-4)
-            x_cm = torch.median(xz[:, :, :3, :], dim=1, keepdim=True).values
-            delta_rgb = xz[:, :, :3, :] - x_cm
-            xz_feat = torch.cat([xz, chrom_ch.unsqueeze(2), delta_rgb], dim=2)
+            xz_feat = torch.cat([xz, chrom_ch.unsqueeze(2)], dim=2)
         else:
             chrom_ch = None
             xz_feat = xz
@@ -501,7 +500,7 @@ class OmniPhysNet(nn.Module):
                 if "bin_centres" in sd and len(sd["bin_centres"]) > 100:
                     arch_cfg["hr_bin_w"] = 1
                     arch_cfg["wave_nfft"] = 8192
-                if "zone_encoder.z_conv1.weight" in sd and sd["zone_encoder.z_conv1.weight"].shape[1] == 8:
+                if "zone_encoder.z_conv1.weight" in sd and sd["zone_encoder.z_conv1.weight"].shape[1] in (5, 8):
                     arch_cfg["use_cm_chrom"] = True
             merged = {**arch_cfg, **kwargs}
             model = cls(**merged)

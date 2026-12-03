@@ -588,8 +588,16 @@ def _train_phase(
         m_c1 = evaluate_fused_mae(model, val_loaders["c1"], device)
         m_c5 = evaluate_fused_mae(model, val_loaders["c5"], device)
         m_c7 = evaluate_fused_mae(model, val_loaders["c7"], device)
+        m_mcd = evaluate_fused_mae(model, val_loaders["mcd"], device)
         m_ubfc = evaluate_fused_mae(model, val_loaders["ubfc"], device)
-        m_comp = 0.40 * m_clean + 0.20 * m_c1 + 0.20 * m_c5 + 0.20 * m_c7
+        m_comp = (
+            0.25 * m_clean
+            + 0.15 * m_c1
+            + 0.15 * m_c5
+            + 0.15 * m_c7
+            + 0.15 * m_mcd
+            + 0.15 * m_ubfc
+        )
 
         improved = m_comp < best_comp - 1e-4
         if improved:
@@ -604,6 +612,7 @@ def _train_phase(
                 "val_c1_mae": round(m_c1, 4),
                 "val_c5_mae": round(m_c5, 4),
                 "val_c7_mae": round(m_c7, 4),
+                "val_mcd_mae": round(m_mcd, 4),
                 "val_ubfc_mae": round(m_ubfc, 4),
                 "composite_val_mae": round(m_comp, 4),
             }
@@ -616,8 +625,8 @@ def _train_phase(
 
         print(
             f"[{phase_name} Ep {ep:02d}/{max_epochs}] Loss={avg_loss:.4f} | "
-            f"Clin Clean={m_clean:.2f} C1={m_c1:.2f} C5={m_c5:.2f} C7={m_c7:.2f} Comp={m_comp:.2f} | "
-            f"UBFC={m_ubfc:.2f} | {mark}",
+            f"Org Clean={m_clean:.2f} C1={m_c1:.2f} C5={m_c5:.2f} C7={m_c7:.2f} | "
+            f"MCD={m_mcd:.2f} UBFC_iv={m_ubfc:.2f} Comp={m_comp:.2f} | {mark}",
             flush=True,
         )
 
@@ -630,6 +639,7 @@ def _train_phase(
             "val_c1_mae": round(m_c1, 2),
             "val_c5_mae": round(m_c5, 2),
             "val_c7_mae": round(m_c7, 2),
+            "val_mcd_mae": round(m_mcd, 2),
             "val_ubfc_mae": round(m_ubfc, 2),
             "composite_val_mae": round(m_comp, 2),
             "best_composite_mae": round(best_comp, 2),
@@ -656,17 +666,21 @@ def _set_seed(seed: int) -> None:
 
 
 def _split_within_pool(pool_files: List[Path], fold_idx: int, n_folds: int = 5) -> Tuple[List[Path], List[Path]]:
-    """Patient-disjoint fold split strictly inside the 80% training pool (held-out test stays 100% untouched)."""
-    groups: Dict[str, List[Path]] = {}
+    """Domain-stratified, patient-disjoint fold split strictly inside the 80% training pool."""
+    groups_by_dom: Dict[str, Dict[str, List[Path]]] = {}
     for p in pool_files:
-        groups.setdefault(get_subject_group_id(p), []).append(p)
-    keys = sorted(groups.keys())
+        gid = get_subject_group_id(p)
+        dom = gid.split("_", 1)[0]
+        groups_by_dom.setdefault(dom, {}).setdefault(gid, []).append(p)
     rng = np.random.default_rng(777)
-    perm = rng.permutation(len(keys))
-    fold_keys = set(keys[perm[i]] for i in range(len(keys)) if (i % n_folds) == fold_idx)
     tr, iv = [], []
-    for k, ps in groups.items():
-        (iv if k in fold_keys else tr).extend(ps)
+    for dom in sorted(groups_by_dom.keys()):
+        d_groups = groups_by_dom[dom]
+        keys = sorted(d_groups.keys())
+        perm = rng.permutation(len(keys))
+        fold_keys = set(keys[perm[i]] for i in range(len(keys)) if (i % n_folds) == fold_idx)
+        for k, ps in d_groups.items():
+            (iv if k in fold_keys else tr).extend(ps)
     return sorted(tr), sorted(iv)
 
 
@@ -684,7 +698,7 @@ def run_training_loop(
     is_v3 = arch_version.lower() == "v3"
     hr_bin_w = 1 if is_v3 else 2
     use_cm_chrom = is_v3
-    tag = "V3 (141-bin + CHROM + CM-Null)" if is_v3 else "V2.1"
+    tag = "V3.1 (141-bin + CHROM, In-Phase)" if is_v3 else "V2.1"
     print(f"=== INITIALIZING RANK-1 OMNIPHYS {tag} ({n_ensemble_folds}-FOLD ENSEMBLE) ON {device} ===", flush=True)
 
     ckpt_dir = ROOT / "models" / "checkpoints"
@@ -705,9 +719,6 @@ def run_training_loop(
         flush=True,
     )
 
-    test_ubfc_ds = ClinicalNPZDataset(ubfc_test, window_size=CANONICAL_WINDOW, stride=75, augment=False) if ubfc_test else None
-    test_ubfc_loader = DataLoader(test_ubfc_ds, batch_size=128, shuffle=False, num_workers=0) if test_ubfc_ds else None
-
     fold_scores = []
     overall_best_comp = 1e9
     criterion = OmniPhysComprehensiveLoss(
@@ -724,12 +735,16 @@ def run_training_loop(
         fold_ckpt = ckpt_dir / f"{prefix}{fold_idx}.pt"
 
         fold_tr, fold_iv = _split_within_pool(tr_pool, fold_idx=fold_idx, n_folds=5)
-        clin_iv = [p for p in fold_iv if "ubfc" not in p.parts]
+        org_iv = [p for p in fold_iv if "organizer" in p.parts]
+        mcd_iv = [p for p in fold_iv if ("mcd_real" in p.parts or "rppg_biases" in p.parts)]
+        ubfc_iv = [p for p in fold_iv if "ubfc" in p.parts]
         train_ds = ClinicalNPZDataset(fold_tr, window_size=CANONICAL_WINDOW, stride=75, augment=True)
-        iv_clean_ds = ClinicalNPZDataset(clin_iv, window_size=CANONICAL_WINDOW, stride=90, augment=False)
-        iv_c1_ds = ClinicalNPZDataset(clin_iv, window_size=CANONICAL_WINDOW, stride=90, augment=False, eval_stress_mode="C1")
-        iv_c5_ds = ClinicalNPZDataset(clin_iv, window_size=CANONICAL_WINDOW, stride=90, augment=False, eval_stress_mode="C5")
-        iv_c7_ds = ClinicalNPZDataset(clin_iv, window_size=CANONICAL_WINDOW, stride=90, augment=False, eval_stress_mode="C7")
+        iv_clean_ds = ClinicalNPZDataset(org_iv, window_size=CANONICAL_WINDOW, stride=90, augment=False)
+        iv_c1_ds = ClinicalNPZDataset(org_iv, window_size=CANONICAL_WINDOW, stride=90, augment=False, eval_stress_mode="C1")
+        iv_c5_ds = ClinicalNPZDataset(org_iv, window_size=CANONICAL_WINDOW, stride=90, augment=False, eval_stress_mode="C5")
+        iv_c7_ds = ClinicalNPZDataset(org_iv, window_size=CANONICAL_WINDOW, stride=90, augment=False, eval_stress_mode="C7")
+        iv_mcd_ds = ClinicalNPZDataset(mcd_iv, window_size=CANONICAL_WINDOW, stride=180, augment=False) if mcd_iv else None
+        iv_ubfc_ds = ClinicalNPZDataset(ubfc_iv, window_size=CANONICAL_WINDOW, stride=90, augment=False) if ubfc_iv else None
 
         def _dom(fp: str) -> str:
             if "ubfc" in fp: return "ubfc"
@@ -739,20 +754,22 @@ def run_training_loop(
 
         dom_tags = [_dom(s["file"]) for s in train_ds.samples]
         counts = {d: max(1, dom_tags.count(d)) for d in ("org", "ubfc", "bias", "mcd")}
-        sample_weights = torch.tensor([1.0 / (counts[d] ** 0.70) for d in dom_tags], dtype=torch.double)
-        sampler = torch.utils.data.WeightedRandomSampler(sample_weights, num_samples=min(12000, len(train_ds)), replacement=True)
+        sample_weights = torch.tensor([1.0 / counts[d] for d in dom_tags], dtype=torch.double)
+        sampler = torch.utils.data.WeightedRandomSampler(sample_weights, num_samples=min(6000, len(train_ds)), replacement=True)
         train_loader = DataLoader(train_ds, batch_size=batch_size, sampler=sampler, drop_last=True, num_workers=0)
         val_loaders = {
             "clean": DataLoader(iv_clean_ds, batch_size=128, shuffle=False, num_workers=0),
             "c1": DataLoader(iv_c1_ds, batch_size=128, shuffle=False, num_workers=0),
             "c5": DataLoader(iv_c5_ds, batch_size=128, shuffle=False, num_workers=0),
             "c7": DataLoader(iv_c7_ds, batch_size=128, shuffle=False, num_workers=0),
-            "ubfc": test_ubfc_loader,
+            "mcd": DataLoader(iv_mcd_ds, batch_size=128, shuffle=False, num_workers=0) if iv_mcd_ds else None,
+            "ubfc": DataLoader(iv_ubfc_ds, batch_size=128, shuffle=False, num_workers=0) if iv_ubfc_ds else None,
         }
 
         print(
             f"\n--- Fold {fold_idx + 1}/{n_ensemble_folds} (seed={fold_seed}) | "
-            f"Train={len(fold_tr)} rec ({len(train_ds)} win) | Internal Val={len(clin_iv)} clinical/bias/mcd rec ---",
+            f"Train={len(fold_tr)} rec ({len(train_ds)} win) | "
+            f"Internal Val: {len(org_iv)} org + {len(mcd_iv)} mcd/bias + {len(ubfc_iv)} ubfc ---",
             flush=True,
         )
         model = OmniPhysNet(
