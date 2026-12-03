@@ -36,7 +36,7 @@ from src.models.omniphys import OmniPhysNet
 
 
 def _evaluate_subset(
-    model: OmniPhysNet,
+    models: List[OmniPhysNet],
     files: List[Path],
     conditions: List[Dict[str, str]],
     device: torch.device,
@@ -88,10 +88,33 @@ def _evaluate_subset(
             for i in range(0, len(batch_x), 128):
                 bx = torch.from_numpy(np.stack(batch_x[i : i + 128])).to(device)
                 bc = torch.from_numpy(np.stack(batch_c[i : i + 128])).to(device)
-                out = model(bx, cond=bc)
-                preds = out["hr"]["fused"].detach().cpu().numpy()
-                uncs = out["hr"]["unc"].detach().cpu().numpy()
-                mix_confs = out["hr"].get("mix_conf", out["hr"]["bin_conf"]).detach().cpu().numpy()
+
+                if len(models) == 1:
+                    out = models[0](bx, cond=bc)
+                    preds = out["hr"]["fused"].detach().cpu().numpy()
+                    uncs = out["hr"]["unc"].detach().cpu().numpy()
+                    mix_confs = out["hr"].get("mix_conf", out["hr"]["bin_conf"]).detach().cpu().numpy()
+                else:
+                    probs_sum = None
+                    pred_reg_sum = None
+                    unc_sum = None
+                    for m in models:
+                        o = m(bx, cond=bc)
+                        hr_d = o["hr"]
+                        p_s = torch.softmax(hr_d["spec_logits"].float(), dim=-1)
+                        p_b = torch.softmax(hr_d["bin_logits"].float(), dim=-1)
+                        p_w = torch.softmax(hr_d["wave_logits"].float(), dim=-1)
+                        cw = torch.stack([hr_d["spec_conf"], hr_d["bin_conf"], hr_d["wave_conf"]], dim=-1).clamp(min=1e-3)
+                        hw = torch.softmax(m.head_fusion_logits.unsqueeze(0) + torch.log(cw), dim=-1)
+                        p_mix = hw[:, 0:1] * p_s + hw[:, 1:2] * p_b + hw[:, 2:3] * p_w
+                        probs_sum = p_mix if probs_sum is None else (probs_sum + p_mix)
+                        pred_reg_sum = hr_d["pred"] if pred_reg_sum is None else (pred_reg_sum + hr_d["pred"])
+                        unc_sum = hr_d["unc"] if unc_sum is None else (unc_sum + hr_d["unc"])
+                    p_ens = probs_sum / float(len(models))
+                    ens_prob_hr, ens_conf = models[0]._decode_probs(p_ens)
+                    preds = (0.85 * ens_prob_hr + 0.15 * (pred_reg_sum / float(len(models)))).detach().cpu().numpy()
+                    uncs = (unc_sum / float(len(models))).detach().cpu().numpy()
+                    mix_confs = ens_conf.detach().cpu().numpy()
 
                 for j, (pred_v, unc_v, mconf) in enumerate(zip(preds, uncs, mix_confs)):
                     r_idx = batch_meta[i + j]
@@ -166,21 +189,28 @@ def run_c1_c7_benchmark(ckpt_path: Optional[str] = None):
         ckpt_dir / "omniphys_clinical_best.pt",
         ckpt_dir / "omniphys_best.pt",
     ]
+    fold_ckpts = sorted(ckpt_dir.glob("omniphys_v2_fold*.pt"))
     if ckpt_path is not None and Path(ckpt_path).exists():
-        ckpt_to_use = Path(ckpt_path)
+        eval_ckpts = [Path(ckpt_path)]
+    elif fold_ckpts:
+        eval_ckpts = fold_ckpts
     else:
-        ckpt_to_use = next((c for c in candidates if c.exists()), candidates[-1])
-    print(f"Loading evaluated checkpoint: {ckpt_to_use.name}")
+        eval_ckpts = [next((c for c in candidates if c.exists()), candidates[-1])]
 
-    model = OmniPhysNet.from_pretrained(
-        str(ckpt_to_use),
-        device=str(device),
-        in_channels=28,
-        cond_dim=8,
-        latent_dim=64,
-        ssm_state_dim=16,
-    )
-    model.eval()
+    ckpt_label = ", ".join(c.name for c in eval_ckpts)
+    print(f"Loading evaluated checkpoint(s): {ckpt_label}")
+    models = []
+    for ck in eval_ckpts:
+        m = OmniPhysNet.from_pretrained(
+            str(ck),
+            device=str(device),
+            in_channels=28,
+            cond_dim=8,
+            latent_dim=64,
+            ssm_state_dim=16,
+        )
+        m.eval()
+        models.append(m)
 
     organizer_dir = Path(ROOT) / "data" / "cached_features" / "organizer"
     all_org_files = sorted(list(organizer_dir.glob("*.npz")))
@@ -204,16 +234,16 @@ def run_c1_c7_benchmark(ckpt_path: Optional[str] = None):
     ]
 
     print("\n--- [1/3] Full Clinical Cohort (192 recordings) ---")
-    benchmark_results = _evaluate_subset(model, all_org_files, conditions, device)
+    benchmark_results = _evaluate_subset(models, all_org_files, conditions, device)
 
     print("\n--- [2/3] Held-Out Unseen Patient Clinical Validation Split ---")
-    heldout_results = _evaluate_subset(model, val_org_files, conditions, device)
+    heldout_results = _evaluate_subset(models, val_org_files, conditions, device)
 
     ubfc_results = {}
     if val_ubfc_files:
         print("\n--- [3/3] Held-Out Unseen Clean Lab Split (UBFC-rPPG) ---")
         ubfc_conds = [c for c in conditions if c["id"] != "C6"]
-        ubfc_results = _evaluate_subset(model, val_ubfc_files, ubfc_conds, device)
+        ubfc_results = _evaluate_subset(models, val_ubfc_files, ubfc_conds, device)
 
     fairness_gap = abs(benchmark_results["C2"]["mae_bpm"] - benchmark_results["Baseline"]["mae_bpm"])
     heldout_gap = abs(heldout_results["C2"]["mae_bpm"] - heldout_results["Baseline"]["mae_bpm"])
@@ -226,7 +256,7 @@ def run_c1_c7_benchmark(ckpt_path: Optional[str] = None):
     md_lines = [
         "# Official IEEE SP Cup 2027 Phase 1 Benchmark Results",
         "**Model Evaluated:** OmniPhysNet v2 (Cross-Zone Vascular & Spectral-Harmonic ZOH ODE)",
-        f"**Checkpoint:** `{ckpt_to_use.name}`",
+        f"**Checkpoint(s):** `{ckpt_label}`",
         f"**Evaluation Cohort:** Sri Ramachandra Clinical ({len(all_org_files)} total; {len(val_org_files)} unseen patient-disjoint val) + {len(val_ubfc_files)} unseen UBFC-rPPG subjects",
         f"**Timestamp:** {time.strftime('%Y-%m-%d %H:%M:%S')}",
         "",
@@ -278,7 +308,7 @@ def run_c1_c7_benchmark(ckpt_path: Optional[str] = None):
     with open(json_file, "w", encoding="utf-8") as fp:
         json.dump(
             {
-                "checkpoint": ckpt_to_use.name,
+                "checkpoint": ckpt_label,
                 "full_cohort": benchmark_results,
                 "heldout_disjoint": heldout_results,
                 "heldout_ubfc": ubfc_results,

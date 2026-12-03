@@ -612,16 +612,39 @@ def _train_phase(
     return best_comp, ep_executed
 
 
+def _set_seed(seed: int) -> None:
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+
+
+def _split_within_pool(pool_files: List[Path], fold_idx: int, n_folds: int = 5) -> Tuple[List[Path], List[Path]]:
+    """Patient-disjoint fold split strictly inside the 80% training pool (held-out test stays 100% untouched)."""
+    groups: Dict[str, List[Path]] = {}
+    for p in pool_files:
+        groups.setdefault(get_subject_group_id(p), []).append(p)
+    keys = sorted(groups.keys())
+    rng = np.random.default_rng(777)
+    perm = rng.permutation(len(keys))
+    fold_keys = set(keys[perm[i]] for i in range(len(keys)) if (i % n_folds) == fold_idx)
+    tr, iv = [], []
+    for k, ps in groups.items():
+        (iv if k in fold_keys else tr).extend(ps)
+    return sorted(tr), sorted(iv)
+
+
 def run_training_loop(
-    epochs: int = 100,
-    polish_epochs: int = 40,
+    epochs: int = 60,
+    polish_epochs: int = 25,
     batch_size: int = 64,
     lr: float = 3e-4,
-    patience: int = 25,
+    patience: int = 15,
+    n_ensemble_folds: int = 3,
     device_str: str = "cuda" if torch.cuda.is_available() else "cpu",
 ):
     device = torch.device(device_str)
-    print(f"=== INITIALIZING RANK-1 OMNIPHYS V2 TRAINING ON {device} ===", flush=True)
+    print(f"=== INITIALIZING RANK-1 OMNIPHYS V2.1 ({n_ensemble_folds}-FOLD ENSEMBLE) ON {device} ===", flush=True)
 
     ckpt_dir = ROOT / "models" / "checkpoints"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
@@ -630,106 +653,104 @@ def run_training_loop(
     cont_ckpt_path = ckpt_dir / "omniphys_continuous_best.pt"
     status_file = ckpt_dir / "clinical_training_status.json"
 
-    if v2_ckpt_path.exists():
-        model = OmniPhysNet.from_pretrained(
-            str(v2_ckpt_path), device=device_str, in_channels=28, cond_dim=8, latent_dim=64, ssm_state_dim=16
-        )
-    else:
-        print("[OmniPhysNet v2] Fresh unbiased initialization for 10s bandpassed RGB-POS + Spectral-Zone architecture.", flush=True)
-        model = OmniPhysNet(in_channels=28, cond_dim=8, latent_dim=64, ssm_state_dim=16).to(device)
-
-    tr_files, va_files = collect_quality_real_recordings(include_ubfc=True)
-    clin_va = [p for p in va_files if "ubfc" not in p.parts]
-    ubfc_va = [p for p in va_files if "ubfc" in p.parts]
+    tr_pool, test_files = collect_quality_real_recordings(include_ubfc=True)
+    clin_test = [p for p in test_files if "ubfc" not in p.parts]
+    ubfc_test = [p for p in test_files if "ubfc" in p.parts]
     print(
-        f"Patient-Disjoint Real Cohort: {len(tr_files)} train | "
-        f"{len(clin_va)} unseen clinical val | {len(ubfc_va)} unseen UBFC val recordings",
+        f"Master Cohort -> Train Pool: {len(tr_pool)} | Untouched Held-Out Test: "
+        f"{len(clin_test)} clinical + {len(ubfc_test)} UBFC recordings",
         flush=True,
     )
 
-    train_ds = ClinicalNPZDataset(tr_files, window_size=CANONICAL_WINDOW, stride=60, augment=True)
-    val_clean_ds = ClinicalNPZDataset(clin_va, window_size=CANONICAL_WINDOW, stride=75, augment=False)
-    val_c1_ds = ClinicalNPZDataset(clin_va, window_size=CANONICAL_WINDOW, stride=75, augment=False, eval_stress_mode="C1")
-    val_c5_ds = ClinicalNPZDataset(clin_va, window_size=CANONICAL_WINDOW, stride=75, augment=False, eval_stress_mode="C5")
-    val_c7_ds = ClinicalNPZDataset(clin_va, window_size=CANONICAL_WINDOW, stride=75, augment=False, eval_stress_mode="C7")
-    val_ubfc_ds = ClinicalNPZDataset(ubfc_va, window_size=CANONICAL_WINDOW, stride=75, augment=False) if ubfc_va else None
+    test_ubfc_ds = ClinicalNPZDataset(ubfc_test, window_size=CANONICAL_WINDOW, stride=75, augment=False) if ubfc_test else None
+    test_ubfc_loader = DataLoader(test_ubfc_ds, batch_size=128, shuffle=False, num_workers=0) if test_ubfc_ds else None
 
-    print(
-        f"10s (300-fr) Windows -> Train: {len(train_ds)} | Clinical Val: {len(val_clean_ds)} | "
-        f"UBFC Val: {len(val_ubfc_ds) if val_ubfc_ds else 0}",
-        flush=True,
-    )
-
-    # Inverse square-root cohort balancing so shorter rppg_biases clips stay well-represented
-    dom_tags = ["ubfc" if "ubfc" in s["file"] else ("org" if "organizer" in s["file"] else "bias") for s in train_ds.samples]
-    counts = {d: max(1, dom_tags.count(d)) for d in ("org", "ubfc", "bias")}
-    sample_weights = torch.tensor([1.0 / (counts[d] ** 0.5) for d in dom_tags], dtype=torch.double)
-    sampler = torch.utils.data.WeightedRandomSampler(sample_weights, num_samples=len(train_ds), replacement=True)
-    train_loader = DataLoader(train_ds, batch_size=batch_size, sampler=sampler, drop_last=True, num_workers=0)
-    val_loaders = {
-        "clean": DataLoader(val_clean_ds, batch_size=128, shuffle=False, num_workers=0),
-        "c1": DataLoader(val_c1_ds, batch_size=128, shuffle=False, num_workers=0),
-        "c5": DataLoader(val_c5_ds, batch_size=128, shuffle=False, num_workers=0),
-        "c7": DataLoader(val_c7_ds, batch_size=128, shuffle=False, num_workers=0),
-        "ubfc": DataLoader(val_ubfc_ds, batch_size=128, shuffle=False, num_workers=0) if val_ubfc_ds else None,
-    }
-
-    b_clean = evaluate_fused_mae(model, val_loaders["clean"], device)
-    b_c1 = evaluate_fused_mae(model, val_loaders["c1"], device)
-    b_c5 = evaluate_fused_mae(model, val_loaders["c5"], device)
-    b_c7 = evaluate_fused_mae(model, val_loaders["c7"], device)
-    b_ubfc = evaluate_fused_mae(model, val_loaders["ubfc"], device)
-    print(
-        f"[Pre-Train v2 Baseline] Clin Clean={b_clean:.2f} | C1={b_c1:.2f} | "
-        f"C5={b_c5:.2f} | C7={b_c7:.2f} | UBFC={b_ubfc:.2f} BPM",
-        flush=True,
-    )
-
+    fold_scores = []
+    overall_best_comp = 1e9
     criterion = OmniPhysComprehensiveLoss(fs=CANONICAL_FS).to(device)
-    ckpt_targets = [v2_ckpt_path, quality_ckpt_path, cont_ckpt_path]
 
-    # Stage 1: Main Convergence Phase
-    best_comp = 1e9
-    best_comp, used_ep = _train_phase(
-        model=model,
-        train_loader=train_loader,
-        val_loaders=val_loaders,
-        criterion=criterion,
-        device=device,
-        lr=lr,
-        max_epochs=epochs,
-        patience=patience,
-        best_comp=best_comp,
-        ckpt_paths=ckpt_targets,
-        status_file=status_file,
-        phase_name="Stage1-Main",
-        epoch_offset=0,
-        total_budget=epochs + polish_epochs,
-    )
+    for fold_idx in range(n_ensemble_folds):
+        fold_seed = 42 + fold_idx * 101
+        _set_seed(fold_seed)
+        fold_ckpt = ckpt_dir / f"omniphys_v2_fold{fold_idx}.pt"
 
-    # Stage 2: Lower-LR Convergence Polishing from Best Checkpoint
-    if polish_epochs > 0 and v2_ckpt_path.exists():
-        print(f"--- Reloading Best Stage-1 Weights (Comp={best_comp:.2f}) for Stage-2 Polish ---", flush=True)
-        ck = torch.load(str(v2_ckpt_path), map_location=device_str, weights_only=True)
-        model.load_state_dict(ck["model_state_dict"], strict=True)
-        best_comp, _ = _train_phase(
+        fold_tr, fold_iv = _split_within_pool(tr_pool, fold_idx=fold_idx, n_folds=5)
+        clin_iv = [p for p in fold_iv if "ubfc" not in p.parts]
+        train_ds = ClinicalNPZDataset(fold_tr, window_size=CANONICAL_WINDOW, stride=60, augment=True)
+        iv_clean_ds = ClinicalNPZDataset(clin_iv, window_size=CANONICAL_WINDOW, stride=75, augment=False)
+        iv_c1_ds = ClinicalNPZDataset(clin_iv, window_size=CANONICAL_WINDOW, stride=75, augment=False, eval_stress_mode="C1")
+        iv_c5_ds = ClinicalNPZDataset(clin_iv, window_size=CANONICAL_WINDOW, stride=75, augment=False, eval_stress_mode="C5")
+        iv_c7_ds = ClinicalNPZDataset(clin_iv, window_size=CANONICAL_WINDOW, stride=75, augment=False, eval_stress_mode="C7")
+
+        dom_tags = ["ubfc" if "ubfc" in s["file"] else ("org" if "organizer" in s["file"] else "bias") for s in train_ds.samples]
+        counts = {d: max(1, dom_tags.count(d)) for d in ("org", "ubfc", "bias")}
+        sample_weights = torch.tensor([1.0 / (counts[d] ** 0.5) for d in dom_tags], dtype=torch.double)
+        sampler = torch.utils.data.WeightedRandomSampler(sample_weights, num_samples=len(train_ds), replacement=True)
+        train_loader = DataLoader(train_ds, batch_size=batch_size, sampler=sampler, drop_last=True, num_workers=0)
+        val_loaders = {
+            "clean": DataLoader(iv_clean_ds, batch_size=128, shuffle=False, num_workers=0),
+            "c1": DataLoader(iv_c1_ds, batch_size=128, shuffle=False, num_workers=0),
+            "c5": DataLoader(iv_c5_ds, batch_size=128, shuffle=False, num_workers=0),
+            "c7": DataLoader(iv_c7_ds, batch_size=128, shuffle=False, num_workers=0),
+            "ubfc": test_ubfc_loader,
+        }
+
+        print(
+            f"\n--- Fold {fold_idx + 1}/{n_ensemble_folds} (seed={fold_seed}) | "
+            f"Train={len(fold_tr)} rec ({len(train_ds)} win) | Internal Val={len(clin_iv)} clinical rec ---",
+            flush=True,
+        )
+        model = OmniPhysNet(in_channels=28, cond_dim=8, latent_dim=64, ssm_state_dim=16).to(device)
+        best_fold_comp = 1e9
+        best_fold_comp, used_ep = _train_phase(
             model=model,
             train_loader=train_loader,
             val_loaders=val_loaders,
             criterion=criterion,
             device=device,
-            lr=lr * 0.20,
-            max_epochs=polish_epochs,
-            patience=max(12, patience - 5),
-            best_comp=best_comp,
-            ckpt_paths=ckpt_targets,
+            lr=lr,
+            max_epochs=epochs,
+            patience=patience,
+            best_comp=best_fold_comp,
+            ckpt_paths=[fold_ckpt],
             status_file=status_file,
-            phase_name="Stage2-Polish",
-            epoch_offset=used_ep,
-            total_budget=used_ep + polish_epochs,
+            phase_name=f"Fold{fold_idx}-S1",
+            epoch_offset=0,
+            total_budget=epochs + polish_epochs,
         )
 
-    print(f"=== RANK-1 TRAINING COMPLETE! Best Clinical Composite Val MAE: {best_comp:.2f} BPM ===", flush=True)
+        if polish_epochs > 0 and fold_ckpt.exists():
+            ck = torch.load(str(fold_ckpt), map_location=device_str, weights_only=True)
+            model.load_state_dict(ck["model_state_dict"], strict=True)
+            best_fold_comp, _ = _train_phase(
+                model=model,
+                train_loader=train_loader,
+                val_loaders=val_loaders,
+                criterion=criterion,
+                device=device,
+                lr=lr * 0.20,
+                max_epochs=polish_epochs,
+                patience=max(10, patience - 4),
+                best_comp=best_fold_comp,
+                ckpt_paths=[fold_ckpt],
+                status_file=status_file,
+                phase_name=f"Fold{fold_idx}-S2",
+                epoch_offset=used_ep,
+                total_budget=used_ep + polish_epochs,
+            )
+
+        fold_scores.append(best_fold_comp)
+        if best_fold_comp < overall_best_comp and fold_ckpt.exists():
+            overall_best_comp = best_fold_comp
+            best_payload = torch.load(str(fold_ckpt), map_location="cpu", weights_only=True)
+            for cp in (v2_ckpt_path, quality_ckpt_path, cont_ckpt_path):
+                torch.save(best_payload, str(cp))
+
+    print(
+        f"\n=== ALL {n_ensemble_folds} FOLDS COMPLETE! Fold Comp MAEs={[round(s,2) for s in fold_scores]} | "
+        f"Best Single Fold={overall_best_comp:.2f} BPM ===",
+        flush=True,
+    )
 
 
 if __name__ == "__main__":

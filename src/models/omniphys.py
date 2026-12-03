@@ -311,7 +311,9 @@ class SpectralHarmonicHead(nn.Module):
 
         h_seq = self.freq_attn(h.transpose(1, 2)).transpose(1, 2) + h
         spec_logits = self.out_head(h_seq).squeeze(1)  # [B, 71]
-        spec_summary = h_seq.mean(dim=-1)  # [B, 48]
+        # Peak-attended summary preserves BPM spectral location rather than averaging it out
+        p_peak = F.softmax(spec_logits.float(), dim=-1).unsqueeze(1)
+        spec_summary = (h_seq * p_peak).sum(dim=-1)  # [B, 48]
         return spec_logits, spec_summary
 
 
@@ -356,7 +358,9 @@ class OmniPhysNet(nn.Module):
         self.hr_bin_hi = 180
         self.hr_bin_w = 2
         self.hr_n_bins = (self.hr_bin_hi - self.hr_bin_lo) // self.hr_bin_w + 1  # 71 bins
-        self.wave_nfft = 2048
+        self.wave_nfft = 4096  # 0.44 BPM resolution across 10s canonical window
+        # Zero out clinical ground-truth biometrics [age, sbp, dbp, spo2] for HR so prediction relies purely on video optics
+        self.register_buffer("cam_cond_mask", torch.tensor([1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]))
 
         cen, a_bins, idx_2f, idx_hf = _compute_bpm_bin_matrix(
             self.wave_nfft, 30.0, self.hr_bin_lo, self.hr_bin_hi, self.hr_bin_w
@@ -387,9 +391,11 @@ class OmniPhysNet(nn.Module):
         self.hemo_proj = nn.Conv1d(latent_dim, latent_dim, kernel_size=1)
         self.tex_proj = nn.Conv1d(latent_dim, 16, kernel_size=1)
 
-        # Waveform Reconstruction Head (BVP pulse)
+        # Waveform Reconstruction Head (temporal residual refinement for crisp BVP peaks)
         self.waveform_head = nn.Sequential(
-            nn.Conv1d(latent_dim, 32, kernel_size=1),
+            nn.Conv1d(latent_dim, 32, kernel_size=5, padding=2),
+            nn.GELU(),
+            nn.Conv1d(32, 32, kernel_size=5, padding=2),
             nn.GELU(),
             nn.Conv1d(32, 1, kernel_size=1),
         )
@@ -401,14 +407,15 @@ class OmniPhysNet(nn.Module):
             cond_dim=32,
         )
 
-        # Frequency-aware temporal HR head (std + d1 + mean + spectral summary + cond -> never collapses to 0!)
+        # Frequency-aware temporal HR head
         self.hr_feat = nn.Linear(latent_dim + 32, 32)
         self.hr_freq_proj = nn.Linear(latent_dim * 2 + 48 + 48, 32)
         self.hr_head = nn.Linear(32, 2)
         self.hr_bin_head = nn.Linear(32, self.hr_n_bins)
+        self.hr_bin_proj = nn.Linear(self.hr_n_bins, self.hr_n_bins)
 
-        # Learned modality reliability prior across [spec, bin, wave] for probability fusion
-        self.head_fusion_logits = nn.Parameter(torch.tensor([1.0, 0.4, -0.3]))
+        # Learned modality reliability prior across [spec, bin, wave] favoring spectral + waveform FFT
+        self.head_fusion_logits = nn.Parameter(torch.tensor([1.0, 0.2, 1.1]))
 
         # SpO2 & BP Multi-Task Heads (Retained cleanly for Round 2+ compatibility)
         self.spo2_head = nn.Linear(latent_dim + 32 + 32 + 4, 2)
@@ -483,8 +490,9 @@ class OmniPhysNet(nn.Module):
         B, C, T = x_channels.shape
         device = x_channels.device
 
-        # Embed physiological context [ITA, lux, fps, age, sbp, dbp, spo2, occlusion]
-        c_embed = self.cond_embed(cond)  # [B, 32]
+        # Embed strictly camera-observable context [ITA, lux, fps, occlusion] to block biometric leakage
+        cond_cam = cond * self.cam_cond_mask.to(cond.dtype)
+        c_embed = self.cond_embed(cond_cam)  # [B, 32]
 
         # Cross-Zone Vascular Encoder + Quality Attention
         zone_feat, zone_spectra, zone_weights, zone_ctx = self.zone_encoder(
@@ -532,13 +540,13 @@ class OmniPhysNet(nn.Module):
             nfft=self.wave_nfft,
         )
 
-        # Frequency-aware temporal HR head
+        # Frequency-aware temporal + spectral HR head
         fused_base = torch.cat([z_hemo, c_embed], dim=-1)
         ac_freq_ctx = torch.cat([z_hemo_std, z_hemo_d1, spec_summary, zone_ctx], dim=-1)
         h_hr = F.gelu(self.hr_feat(fused_base) + self.hr_freq_proj(ac_freq_ctx))
         hr_out = self.hr_head(h_hr)
         hr_pred = torch.sigmoid(hr_out[:, 0]) * 138.0 + 42.0
-        bin_logits = self.hr_bin_head(h_hr)
+        bin_logits = self.hr_bin_head(h_hr) + 0.5 * self.hr_bin_proj(spec_logits) + 0.5 * w_logits
 
         # Confidence-gated mixture over [spec, bin, wave] probability distributions
         p_spec = F.softmax(spec_logits.float(), dim=-1)
@@ -650,19 +658,19 @@ class OmniPhysComprehensiveLoss(nn.Module):
         f_low: float = 0.7,
         f_high: float = 3.0,
         max_lag: int = 5,
-        lambda_pearson: float = 1.0,
-        lambda_hr: float = 0.75,
+        lambda_pearson: float = 1.50,
+        lambda_hr: float = 0.65,
         lambda_ode: float = 0.15,
         lambda_band: float = 0.25,
         lambda_entropy: float = 0.15,
         lambda_motion: float = 0.15,
-        lambda_fairness: float = 0.35,
-        lambda_unc: float = 0.10,
-        lambda_comb: float = 0.20,
+        lambda_fairness: float = 0.25,
+        lambda_unc: float = 0.05,
+        lambda_comb: float = 0.25,
         lambda_km: float = 0.15,
         lambda_wk: float = 0.10,
         lambda_bins: float = 2.0,
-        lambda_freq_target: float = 0.85,
+        lambda_freq_target: float = 1.50,
         bin_sigma: float = 2.5,
     ):
         super().__init__()
@@ -851,7 +859,7 @@ class OmniPhysComprehensiveLoss(nn.Module):
             if "wave_logits" in preds["hr"]:
                 l_wbins = self.soft_bin_kl_loss(preds["hr"]["wave_logits"], gt_hr)
                 losses["loss_wave_bins"] = l_wbins
-                total = total + 0.65 * self.lambda_bins * l_wbins
+                total = total + 1.0 * self.lambda_bins * l_wbins
 
             l_ode = self.ode_residual_loss(y_pred, gt_hr)
             losses["loss_ode"] = l_ode

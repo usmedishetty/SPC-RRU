@@ -99,6 +99,18 @@ class RetinexDecomposer:
         rgb_flt = np.clip(img_rgb.astype(np.float32) / 255.0, 0.0, 1.0)
         rgb_lin = np.power(rgb_flt, self.gamma)
 
+        # Preserve exact uint8 pixel fidelity and save compute under bright scenes (E > ~136 lux)
+        if beta < 1e-3:
+            lux_confidence = float(np.clip(scene_lux / (self.lux_threshold + 1e-6), 0.05, 1.0))
+            return {
+                "norm_rgb": img_rgb.copy(),
+                "linear_rgb": rgb_lin,
+                "gain_map": np.ones(img_rgb.shape[:2], dtype=np.float32),
+                "lux_est": scene_lux,
+                "blend_beta": beta,
+                "lux_confidence": lux_confidence,
+            }
+
         # Extract physical luminance Y
         lum_y = (
             0.2126 * rgb_lin[:, :, 0]

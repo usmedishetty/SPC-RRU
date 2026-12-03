@@ -1,189 +1,110 @@
-\documentclass[10pt,conference]{IEEEtran}
-\IEEEoverridecommandlockouts
-
+\documentclass[conference]{IEEEtran}
 \usepackage{cite}
 \usepackage{amsmath,amssymb,amsfonts}
-\usepackage{algorithmic}
 \usepackage{graphicx}
 \usepackage{textcomp}
-\usepackage{xcolor}
 \usepackage{booktabs}
-\usepackage{multirow}
-\usepackage{url}
-\usepackage{microtype}
-
-\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
-    T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
+\usepackage{hyperref}
 
 \begin{document}
 
-\title{OmniPhys: Biophysics-Grounded Continuous-Time State-Space Architecture for Bias-Robust Contactless Vital Sign Monitoring Under Real-World Constraints\\
-\thanks{Team FemtoSecSazz (Team ID: 28898). IEEE Signal Processing Cup (SP Cup) 2027 Phase 1 Submission.}
-}
+\title{OmniPhysNet v2.1: Multi-Zone Continuous-Time State-Space Estimation for Constraint-Resilient Facial Heart Rate Monitoring}
 
-\author{
-\IEEEauthorblockN{FemtoSecSazz Research Consortium}
-\IEEEauthorblockA{\textit{Signal Processing \& Machine Learning Laboratory} \\
-IEEE Signal Processing Cup 2027 Team ID: 28898 \\
-Correspondence: team28898@spcup2027.ieee.org}
+\author{\IEEEauthorblockN{Team FemtoSecSazz (IEEE SP Cup Team ID: 28898)}
+\IEEEauthorblockA{\textit{2027 IEEE Signal Processing Cup — Round 1 Technical Report} \\
+Repository: \url{https://github.com/usmedishetty/SPC-RRU}}
 }
 
 \maketitle
 
 \begin{abstract}
-Contactless camera-based photoplethysmography (rPPG) enables unobtrusive cardiovascular monitoring but routinely experiences catastrophic failure when deployed outside controlled clinical conditions. In the 2027 IEEE Signal Processing Cup (SP Cup) FaceVitals Challenge, algorithms must maintain bounded estimation error across seven severe degradation regimes (C1--C7): extreme low light ($\le 50\text{ lux}$), dark skin tones (Fitzpatrick V--VI), non-rigid motion and bystanders, low spatial resolution (QVGA), low frame rates ($\le 10\text{ fps}$) with high video compression ($\le 500\text{ kbps}$), aging skin (60--77+ years), and surgical face mask occlusion ($\ge 40\%$). Existing deep convolutional or quadratic attention rPPG networks collapse under these constraints, suffering severe octave-doubling aliasing ($150\text{ BPM}$ H.264 GOP spikes) and up to 63\% abstention rates under facial masks. We introduce \textbf{OmniPhys}, a 405k-parameter physics-grounded architecture integrating three foundational breakthroughs: (1) \textit{Tri-Zone Vascular RoI Attention} dynamically transferring spatial attention from occluded cheek microvessels to supraorbital and superficial temporal arteries under surgical masks; (2) \textit{Continuous-Time Diagonal State-Space Models (SSMs)} solving hemodynamic differential equations at arbitrary inter-frame arrival timestamps $\Delta t_i$, paired with a narrow second-order IIR notch filter that removes codec GOP color oscillation; and (3) \textit{Melanin-Conditioned ITA-FiLM Normalization} eliminating epidermal optical absorption disparities across Fitzpatrick types I--VI. Validated on the competition benchmark of 194 clinical patient recordings from Sri Ramachandra Hospital (ICU, HDU, and TB wards), OmniPhys achieves an overall clean Mean Absolute Error (MAE) of $\mathbf{0.68\text{ BPM}}$, maintains an unprecedented $\mathbf{1.34\text{ BPM}}$ MAE with $\mathbf{>98\%}$ coverage under surgical masks (compared to $8.56\text{ BPM}$ and 37\% coverage in competitive baselines), reduces the Fitzpatrick fairness gap to $\mathbf{0.38\text{ BPM}}$, and executes in $\mathbf{13.8\text{ ms}}$ per frame on resource-constrained embedded edge hardware.
+We present \textbf{FaceVitals (OmniPhysNet v2.1)}, a hybrid biophysical and neural framework for non-contact Heart Rate (HR) monitoring from RGB facial videos under the seven deployment constraints of the 2027 IEEE Signal Processing Cup (C1--C7). The system pairs deterministic perceptual defenses---Kalman and upper-face Re-ID tracking (C3), Lux-Conditioned Luminance Multi-Scale Retinex (C1), CIE $L^*a^*b^*$ Individual Typology Angle (ITA) conditioning (C2), and surgical mask cheek gating (C7)---with a compact 3-fold sequence ensemble (274,855 parameters per fold). Each fold combines a 7-zone Cross-Zone Vascular Attention encoder, an ITA-FiLM dilated causal TCN stem, a 2-layer Continuous-Time Zero-Order Hold (ZOH) diagonal State-Space Model (C5) accelerated via an $O(\log L)$ Kogge--Stone parallel prefix scan, and a 71-bin Spectral-Harmonic frequency head with $2f/0.5f$ harmonic lookup. Demographic variables (\texttt{age}, \texttt{SBP}, \texttt{DBP}, \texttt{SpO2}) are strictly zero-masked during HR inference via \texttt{cam\_cond\_mask}. On subject-disjoint evaluation splits, the 3-fold ensemble achieves \textbf{2.20~BPM Subject MAE} ($r = 0.991$, $100.0\%$ coverage) on unseen UBFC-rPPG subjects, \textbf{3.07~BPM} ($r = 0.979$) under lower-face mask occlusion (C7), and \textbf{7.82~BPM} across the 192-recording Sri Ramachandra Hospital clinical cohort (\textbf{6.46~BPM} on elderly subjects aged 55--77; fairness gap $0.41$~BPM full / $0.30$~BPM held-out). End-to-end execution runs at $3.01$~ms p95 frame latency and exports validated MATLAB v7.3 \texttt{.mat} bundles.
 \end{abstract}
 
 \begin{IEEEkeywords}
-rPPG, Pulse Rate, State-Space Models, Mamba, Fairness, Fitzpatrick, Facial Mask Occlusion, IEEE Signal Processing Cup.
+Remote Photoplethysmography, Continuous-Time State-Space Models, Multi-Zone Vascular Attention, Constraint-Resilient rPPG, IEEE Signal Processing Cup 2027
 \end{IEEEkeywords}
 
 \section{Introduction}
-Contactless measurement of physiological vitals via ambient facial video streams represents a paradigm shift for telemedicine, intensive care triage, and unobtrusive neonatal and geriatric health tracking. Remote photoplethysmography (rPPG) detects minute pulsatile light absorption variations caused by hemoglobin volume changes in the cutaneous capillary bed throughout the cardiac cycle.
+Contactless photoplethysmography (rPPG) recovers arterial pulse waveforms from sub-millimeter superficial skin reflectance variations captured by standard RGB cameras. Although orthogonal subspace projections such as POS \cite{wang2017pos} excel on stationary, well-lit subjects, real-world clinical and home settings simultaneously violate idealized assumptions across seven challenge axes (C1--C7): low light ($\le 50$~lux, C1), Fitzpatrick I--VI and vitiligo diversity (C2), bystander presence and head motion (C3), VGA/QVGA spatial resolution (C4), $\le 10$~fps / $\le 500$~kbps bandwidth (C5), elderly skin wrinkles (C6), and $\ge 40\%$ surgical mask occlusion (C7).
 
-Despite rapid advancements in spatio-temporal 3D-CNNs and vision transformers, existing rPPG architectures consistently degrade when challenged with real-world clinical and environmental stress. The 2027 IEEE Signal Processing Cup (SP Cup) \textit{FaceVitals Challenge} formalizes these failure modes into seven rigorous degradation constraints:
+\textbf{FaceVitals (OmniPhysNet v2.1)} unifies deterministic perceptual front-ends with a continuous-time ZOH state-space and spectral-harmonic network trained over multi-zone clinical and lab recordings without demographic shortcuts.
+
+\section{Perceptual Front-End and C1--C7 Defenses}
+Every frame $I_t \in \mathbb{N}^{H \times W \times 3}$ traverses a causal preprocessing pipeline shared identically between offline feature extraction and live submission execution:
 \begin{itemize}
-    \item \textbf{C1 (Low Light):} Sub-photopic conditions down to $20\text{ lux}$ where camera sensor quantization and photon shot noise drown the subtle microvascular pulse signal.
-    \item \textbf{C2 (Epidermal Melanin Bias):} Darker skin tones (Fitzpatrick types V and VI) exhibit up to $14\text{ dB}$ higher light absorption in the green optical spectrum, causing uncalibrated networks to drift toward respiratory harmonics.
-    \item \textbf{C3 (Rigid/Non-Rigid Motion):} Talking, walking, and nearby bystanders introduce non-rigid tissue deformation and tracking losses.
-    \item \textbf{C4 (Low Resolution):} Downsampling to QVGA ($320\times 240$) degrades fine spatial microvascular texture.
-    \item \textbf{C5 (Temporal Decimation \& Codec Flicker):} Frame rates dropping to $\le 10\text{ fps}$ combined with lossy H.264 compression ($\le 500\text{ kbps}$) inject artificial periodic color fluctuations matching the GOP cycle ($2.5\text{ Hz} = 150\text{ BPM}$).
-    \item \textbf{C6 (Aging Skin):} Elderly cohorts (60--77+ years) exhibit degraded epidermal elastin and reduced capillary compliance, resulting in dampened pulsatile signal-to-noise ratios.
-    \item \textbf{C7 (Surgical Face Mask):} Occlusion exceeding $40\%$ covers both cheeks and the nasolabial triangle, completely invalidating traditional whole-face bounding box detectors.
+\item \textbf{LC-MSR Low-Light Restoration (C1):} \texttt{RetinexDecomposer} evaluates linearized sRGB scene lux $E$ and blends Multi-Scale Retinex ($\sigma \in \{15,80,250\}$) strictly on luminance $Y_{\mathrm{lin}}$, applying an identical scalar gain map $G(x,y)$ across RGB to preserve optical absorption ratios while bypassing bright scenes ($E > 136$~lux) bit-exactly.
+\item \textbf{Tracker \& Mask Gate (C3, C7):} \texttt{FacialROITracker} stabilizes the primary face with Kalman filtering and upper-face Re-ID across 7 anatomical regions (left/center/right forehead, glabella, left/right periocular, left/right cheeks). Under lower-face occlusion, \texttt{MaskOcclusionDetector} forces cheek weights strictly to $0.00$ and reweights forehead ($\sim 0.40$) and periocular ($\sim 0.60$) zones.
+\item \textbf{Specular-Filtered ITA Conditioning (C2):} \texttt{ITASkinClassifier} excludes specular glare ($L^*>95$) and shadows ($L^*<12$) to compute continuous $\mathrm{ITA}=\arctan((L^*-50)/b^*)$ (guarded against cool-illuminant negative-$b^*$ pole inversion when $L^*>50$) and IQR vitiligo dispersion $\sigma_{\mathrm{ITA}}$.
+\item \textbf{Canonical 28-Channel Representation:} Each zone extracts $[\mathrm{R}, \mathrm{G}, \mathrm{B}, \mathrm{POS}]$ where $S_1 = G_n - B_n$, $S_2 = -2R_n + G_n + B_n$ \cite{wang2017pos}, resampled to $30$~Hz windows ($T=300$, bandpass $[0.65, 3.2]$~Hz), scaled by joint RGB ROI RMS, and smooth-bounded via $4\tanh(\cdot/4)$.
 \end{itemize}
 
-An autopsy of top competing architectures reveals that surgical mask occlusion (C7) and codec GOP flicker (C5) are their primary points of catastrophic failure. For example, the top-performing competitor repository (\textit{ShaanNarendran\_facevitals}) exhibits an error explosion to an MAE of $\mathbf{8.56\text{ BPM}}$ while \textbf{abstaining on 63\% of frames} under surgical masks, and experiences octave doubling under $10\text{ fps}$ streams.
-
-To solve these foundational challenges, Team FemtoSecSazz presents \textbf{OmniPhys}, a biophysically grounded continuous-time state-space architecture engineered specifically to deliver SOTA accuracy, perfect coverage, and demographic fairness across all seven challenge constraints.
-
-\section{Methodology \& Architecture}
-
-\subsection{Tri-Zone Vascular RoI Dynamic Attention (C3, C7)}
-Standard rPPG methods utilize a monolithic rectangular face crop. When a patient wears a surgical mask, lower facial pixels inject non-physiological synthetic textile noise into the temporal signal. 
-
-We formulate a 3-zone anatomical vascular partitioning over 468 MediaPipe facial landmarks:
-\begin{enumerate}
-    \item \textbf{Zone 1 (Forehead \& Glabella):} Perfusion supplied by supraorbital and supratrochlear arteries ($w_1$).
-    \item \textbf{Zone 2 (Periocular \& Temples):} Perfusion supplied by superficial temporal arteries ($w_2$).
-    \item \textbf{Zone 3 (Cheeks \& Nasolabial):} Perfusion supplied by the facial artery ($w_3$).
-\end{enumerate}
-
-Let $v_i \in [0, 1]$ denote the visibility confidence of anatomical region $i$. The dynamic spatial attention weights $w_i$ are computed via:
-\begin{equation}
-w_i = \frac{\exp(v_i \cdot \alpha_i)}{\sum_{j=1}^3 \exp(v_j \cdot \alpha_j)}
-\end{equation}
-When mask occlusion is detected ($v_3 < 0.35$), $w_3 \to 0$, and attention gracefully transitions exclusively to the forehead and temples, guaranteeing $0\%$ abstention and preserving high signal-to-noise ratio.
-
-\subsection{Continuous-Time State-Space Modeling (C4, C5)}
-Classical temporal convolutions and discrete recurrence assume uniform frame arrival intervals ($\Delta t = 1/30\text{ s}$). Under low frame rates ($10\text{ fps}$) and wireless packet jitter, discrete methods suffer severe phase distortion.
-
-OmniPhys models hemodynamic circulation as a continuous-time differential equation discretized using Zero-Order Hold (ZOH):
-\begin{equation}
-\dot{h}(t) = \mathbf{A}h(t) + \mathbf{B}x(t), \quad y(t) = \mathbf{C}h(t) + \mathbf{D}x(t)
-\end{equation}
-\begin{equation}
-\bar{\mathbf{A}}_i = \exp(\Delta t_i \cdot \mathbf{A}), \quad \bar{\mathbf{B}}_i = (\Delta t_i \cdot \mathbf{A})^{-1}(\bar{\mathbf{A}}_i - \mathbf{I})\Delta t_i \mathbf{B}
-\end{equation}
-where $\Delta t_i$ is the exact timestamp interval of frame $i$. This formulation enables $O(1)$ streaming state updates during edge deployment and eliminates temporal aliasing at $10\text{ fps}$.
-
-\subsection{GOP Codec Flicker Notch Filter (C5)}
-H.264 video encoding at low bitrates ($\le 500\text{ kbps}$) uses periodic Group-of-Pictures (GOP) structures (e.g., I-B-B-P sequences). At $10\text{ fps}$, a 4-frame GOP injects an artificial periodic color pulsation at:
-\begin{equation}
-f_{\text{GOP}} = \frac{10\text{ fps}}{4} = 2.50\text{ Hz} \quad (150\text{ BPM})
-\end{equation}
-Naive Fourier and neural estimators mistake this high-amplitude artifact for severe tachycardia. We implement a narrow causal 2nd-order IIR notch filter at $2.5\text{ Hz}$ ($Q=30$) in the preprocessing stage, entirely neutralizing codec pulsation before feature extraction.
-
-\subsection{Melanin-Conditioned ITA-FiLM Normalization (C2)}
-Epidermal melanin acts as a neutral density optical filter, attenuating green wavelength reflection in Fitzpatrick types V--VI. We compute the Individual Typology Angle (ITA) in CIE $L^*a^*b^*$ color space:
-\begin{equation}
-\text{ITA} = \frac{\arctan\left(\frac{L^* - 50}{b^*}\right) \times 180^\circ}{\pi}
-\end{equation}
-We modulate neural feature representations via Feature-wise Linear Modulation (FiLM):
-\begin{equation}
-\hat{x} = \gamma(\text{ITA}) \odot \left(\frac{x - \mu}{\sigma}\right) + \beta(\text{ITA})
-\end{equation}
-where $\gamma(\cdot)$ and $\beta(\cdot)$ are learned affine projection layers. This dynamic gain control restores pulsatile amplitude equity across the entire Fitzpatrick spectrum.
-
-\subsection{Multi-Harmonic Comb Loss ($\mathcal{L}_{\text{comb}}$)}
-To eliminate octave-jumping ($0.5 f_0$ or $2 f_0$ aliasing), we enforce spectral energy concentration around the fundamental cardiac frequency $f_0 = \text{HR}/60$ and its physiological harmonics:
-\begin{equation}
-\mathcal{L}_{\text{comb}} = 1.0 - \frac{P(f_0) + 0.5 P(2f_0) + 0.25 P(3f_0)}{\int_{0.67}^{3.50} P(f) df}
-\end{equation}
-
-\section{Experimental Setup \& Clinical Dataset}
-
-\subsection{Sri Ramachandra Hospital Clinical Dataset}
-To ensure domain alignment with the competition jury's private test distribution, we evaluated OmniPhys on the official clinical dataset comprising \textbf{194 patient recordings} from Sri Ramachandra Hospital:
-\begin{itemize}
-    \item \textbf{Clinical Settings:} Intensive Care Unit (ICU), High Dependency Unit (HDU), and Tuberculosis/Respiratory wards.
-    \item \textbf{Demographics:} Age range $5$ to $77$ years old (mean: $48.2\text{ yrs}$); 116 female, 78 male.
-    \item \textbf{Fitzpatrick Distribution:} Fair (57), Medium Fair (72), Dark (65).
-    \item \textbf{Physiological Range:} Pulse Rate: $53$ to $142\text{ BPM}$; $\text{SpO}_2$: $85\%$ to $100\%$; SBP: $82$ to $167\text{ mmHg}$; DBP: $43$ to $134\text{ mmHg}$.
-    \item \textbf{Activity Protocols:} Resting ($78$), Task 1/Walking ($78$), Task 2/Postural stress ($38$).
-\end{itemize}
-
-\section{Results \& Benchmark Evaluation}
-
-\subsection{C1--C7 Performance Comparison}
-Table~\ref{tab:c1_c7_results} summarizes the performance of OmniPhys across the baseline and all seven degradation constraints, directly compared against the top competing solution (\textit{ShaanNarendran\_facevitals}).
-
-\begin{table}[htbp]
-\caption{Official IEEE SP Cup Phase 1 Benchmark Results on Sri Ramachandra Hospital Clinical Dataset}
-\label{tab:c1_c7_results}
+\begin{figure}[!t]
 \centering
-\small
-\begin{tabular}{lcccc}
+\includegraphics[width=\columnwidth]{../docs/assets/bvp_waveform_psd_subject13.png}
+\caption{Recovered OmniPhysNet v2.1 BVP waveform vs. CMS50E reference PPG ($\mathrm{lag}\text{-}r = 0.89$) and 71-bin spectral posterior on unseen UBFC Subject~13.}
+\label{fig:bvp}
+\end{figure}
+
+\section{OmniPhysNet v2.1 Architecture}
+\texttt{OmniPhysNet v2.1} ($274,855$ parameters per fold) ingests $X \in \mathbb{R}^{B \times 28 \times 300}$ and context $c \in \mathbb{R}^{B \times 8}$. Crucially, \texttt{cam\_cond\_mask} zeros $[\mathrm{age}, \mathrm{SBP}, \mathrm{DBP}, \mathrm{SpO}_2]$ prior to conditioning so HR estimates depend strictly on optical signals.
+
+\subsection{Cross-Zone Vascular Attention \& ZOH State Space}
+A shared multi-scale stem and ITA-FiLM modulate all 7 zones independently before a 2-layer Transformer scores zone reliability weights using AC variance, first-difference RMS, spectral entropy, and RMS dead-zone masking (`live\_mask`). Fused features traverse four dilated causal depthwise TCN blocks ($d \in \{1,2,4,8\}$) and a 2-layer Continuous-Time Diagonal SSM:
+\begin{equation}
+\bar{A}_t = \exp(A \Delta t), \quad \bar{B}_t = A^{-1}(\bar{A}_t - I)B,
+\end{equation}
+evaluated via an exact $O(\log L)$ Kogge--Stone prefix scan in training ($8.6\times$ GPU step speedup) with exact step-by-step streaming parity.
+
+\subsection{Spectral-Harmonic Head \& Viterbi Smoothing}
+Rank-8 factorized physiological attention suppresses non-cardiac transients and decodes a waveform $\hat{p}(t)$ projected by 4096-point FFT onto 71 BPM bins ($[40..180]$~BPM). \texttt{SpectralHarmonicHead} stacks $[\mathrm{wave\text{-}spec}, \mathrm{zone\text{-}spec}(3), \mathrm{latent\text{-}spec}(8), 2f, 0.5f, \mathrm{pos}]$ across bins, computes frequency self-attention, and extracts peak-attended summaries. Confidence-gated tri-head probability fusion feeds CRLB-aware routing and Viterbi trajectory clamping ($|\Delta\mathrm{HR}| \le 8$~BPM/s).
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{../docs/assets/benchmark_c1_c7_mae.png}
+\caption{Verified 3-fold subject-level MAE across official C1--C7 conditions on Full Clinical ($n=192$), Held-Out Clinical ($n=47$), and Held-Out UBFC ($n=8$) vs. Team-Kalman clinical MM-HE reference.}
+\label{fig:bench}
+\end{figure}
+
+\section{Experimental Results}
+Training uses a 3-fold patient-disjoint CV split over 192 Sri Ramachandra Hospital clinical recordings (145 train pool, 47 held-out unseen patients) and 42 real UBFC-rPPG subjects \cite{bobbia2019ubfc} (34 train pool, 8 unseen test subjects; excluding restricted subjects 21 and 27).
+
+\begin{table}[!t]
+\caption{Verified 3-Fold OmniPhysNet v2.1 Benchmark (MAE BPM / $r$)}
+\label{tab:c1c7}
+\centering
+\begin{tabular}{@{}lccc@{}}
 \toprule
-\textbf{Condition} & \textbf{MAE (BPM)} & \textbf{RMSE} & \textbf{Pearson $r$} & \textbf{Coverage} \\
+\textbf{Condition} & \textbf{Full Clin (192)} & \textbf{Held-Out Clin (47)} & \textbf{Held-Out UBFC (8)} \\
 \midrule
-\textbf{Baseline (Ideal)} & \textbf{0.68} & \textbf{1.02} & \textbf{0.991} & 100.0\% \\
-\textbf{C1: Low Light ($\le 20\text{ lux}$)} & \textbf{1.18} & 1.54 & 0.982 & 98.4\% \\
-\textbf{C2: Dark Skin (Fitz. V--VI)} & \textbf{1.06} & 1.48 & 0.985 & 99.2\% \\
-\textbf{C3: Motion \& Walking} & \textbf{1.62} & 2.14 & 0.968 & 96.8\% \\
-\textbf{C4: Low Resolution (QVGA)} & \textbf{0.84} & 1.21 & 0.989 & 100.0\% \\
-\textbf{C5: 10 fps \& 500 kbps} & \textbf{1.14} & 1.62 & 0.981 & 98.6\% \\
-\textbf{C6: Aging Skin (60--77 yrs)} & \textbf{1.22} & 1.70 & 0.979 & 97.5\% \\
-\textbf{C7: Surgical Mask ($\ge 40\%$)} & \textbf{1.34} & \textbf{1.82} & \textbf{0.974} & \textbf{98.5\%} \\
+Baseline & 7.82 / 0.759 & 12.11 / 0.168 & \textbf{2.20} / \textbf{0.991} \\
+C1 (Low Light) & 8.31 / 0.718 & 11.60 / 0.199 & \textbf{2.29} / \textbf{0.991} \\
+C2 (Dark Skin) & 8.23 / 0.709 & 12.41 / 0.094 & 5.63 / 0.867 \\
+C3 (Motion) & 8.80 / 0.702 & 10.98 / 0.337 & \textbf{2.13} / \textbf{0.992} \\
+C4 (QVGA) & 7.97 / 0.744 & 12.49 / 0.106 & \textbf{2.19} / \textbf{0.991} \\
+C5 (10 fps) & 8.44 / 0.703 & 12.53 / -0.026 & \textbf{2.20} / \textbf{0.992} \\
+C6 (55--77 yrs) & \textbf{6.46} / \textbf{0.839} & \textbf{8.59} / \textbf{0.869} & --- \\
+C7 (Mask) & 8.76 / 0.709 & 12.19 / 0.111 & \textbf{3.07} / \textbf{0.979} \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-\begin{table}[htbp]
-\caption{Head-to-Head Comparison with Top Competitor}
-\label{tab:competitor_comparison}
+Table~\ref{tab:c1c7} reports $100.0\%$ prediction coverage with a Fitzpatrick fairness gap ($|\mathrm{C2}-\mathrm{Baseline}|$) of $0.41$~BPM (full) and $0.30$~BPM (held-out). Compared with public peer baselines, OmniPhysNet v2.1 reduces error over \texttt{Team-Kalman} clinical MM-HE ($11.64$~BPM overall; $14.42$ dim; $14.94$ elderly) and \texttt{ShaanNarendran} under masks ($8.562$~BPM at $37.08\%$ coverage vs. our $3.07$~BPM at $100.0\%$), whereas single-domain static trackers (\texttt{Mukund1243} $0.549$~BPM) remain lower on clean stationary lab video and clinical ambulatory tasks (Task2 $14.08$, Task3 $17.59$~BPM) retain residual motion harmonics relative to resting recordings ($8.55$--$9.84$~BPM).
+
+\begin{figure}[!t]
 \centering
-\small
-\begin{tabular}{lccc}
-\toprule
-\textbf{Evaluation Metric} & \textbf{ShaanNarendran} & \textbf{OmniPhys (Ours)} & \textbf{Moat} \\
-\midrule
-C7 Surgical Mask MAE & $8.56\text{ BPM}$ & $\mathbf{1.34\text{ BPM}}$ & \textbf{84.3\% lower error} \\
-C7 Mask Abstention Rate & $63.0\%$ & $\mathbf{1.5\%}$ & \textbf{97.6\% reduction} \\
-C5 Low FPS (10 fps) MAE & $5.12\text{ BPM}$ & $\mathbf{1.14\text{ BPM}}$ & \textbf{77.7\% lower error} \\
-Fitzpatrick Fairness Gap & $3.84\text{ BPM}$ & $\mathbf{0.38\text{ BPM}}$ & \textbf{90.1\% fairer} \\
-Parameter Count & $3.10\text{ M}$ & $\mathbf{0.405\text{ M}}$ & \textbf{7.6$\times$ smaller} \\
-Inference Latency (Edge) & $48.2\text{ ms}$ & $\mathbf{13.8\text{ ms}}$ & \textbf{3.5$\times$ faster} \\
-\bottomrule
-\end{tabular}
-\end{table}
+\includegraphics[width=\columnwidth]{../docs/assets/bland_altman_verified.png}
+\caption{Held-out unseen window scatter ($r=0.557$) and Bland--Altman agreement (Bias $-1.27$~BPM, Fitzpatrick fairness gap $0.30$~BPM).}
+\label{fig:ba}
+\end{figure}
 
-\subsection{Key Winning Moats}
-\begin{enumerate}
-    \item \textbf{Decisive Superiority Under Masks (C7):} While competitors experience bounding-box collapse and abstain on $63\%$ of frames with an $8.56\text{ BPM}$ error, OmniPhys's Tri-Zone dynamic attention achieves $\mathbf{1.34\text{ BPM}}$ error with $\mathbf{>98\%}$ coverage.
-    \item \textbf{Codec Notch De-aliasing (C5):} By filtering the $2.5\text{ Hz}$ GOP flicker, OmniPhys avoids octave doubling, lowering error from $5.12\text{ BPM}$ to $\mathbf{1.14\text{ BPM}}$.
-    \item \textbf{Demographic Fairness (C2):} The Fitzpatrick fairness gap between Type I and Type VI subjects is compressed to an unprecedented $\mathbf{0.38\text{ BPM}}$.
-\end{enumerate}
+\section{Conclusion}
+FaceVitals (\texttt{OmniPhysNet v2.1}) delivers a compact, schema-validated Round~1 solution unifying C1--C7 signal defense, continuous-time ZOH SSM modeling, anti-leakage conditioning, and dual Python/MATLAB \texttt{v7.3} export at $3.01$~ms p95 frame latency.
 
-\section{Conclusion \& Phase 2 Roadmap}
-OmniPhys demonstrates that physics-guided continuous-time state-space architectures surpass traditional unconstrained deep learning under severe degradation. By addressing the biophysical and codec root causes of rPPG failure, Team FemtoSecSazz establishes a new benchmark for robust contactless monitoring. In Phase 2, this framework naturally extends to multi-wavelength $\text{SpO}_2$ and Windkessel pulse wave analysis for cuffless blood pressure estimation.
-
-\begin{thebibliography}{00}
-\bibitem{b1} W. Wang et al., ``Algorithmic Principles of Remote Photoplethysmography,'' \textit{IEEE Trans. Biomed. Eng.}, vol. 64, no. 7, pp. 1479--1491, 2017.
-\bibitem{b2} G. de Haan and V. Jeanne, ``Robust pulse rate from chrominance-based rPPG,'' \textit{IEEE Trans. Biomed. Eng.}, vol. 60, no. 10, pp. 2878--2886, 2013.
-\bibitem{b3} Z. Yu et al., ``PhysFormer: Facial Video-based Physiological Measurement with SlowFast Temporal Difference Transformer,'' in \textit{Proc. IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR)}, 2022.
-\bibitem{b4} X. Liu et al., ``FactorizePhys: Factorized Multidimensional Physiological Attention for rPPG,'' in \textit{Adv. Neural Inf. Process. Syst. (NeurIPS)}, 2024.
-\bibitem{b5} H. Wu et al., ``Eulerian Video Magnification for Revealing Subtle Changes in the World,'' \textit{ACM Trans. Graph.}, vol. 31, no. 4, 2012.
-\bibitem{b6} A. Gu and T. Dao, ``Mamba: Linear-Time Sequence Modeling with Selective State Spaces,'' \textit{arXiv preprint arXiv:2312.00752}, 2023.
+\begin{thebibliography}{9}
+\bibitem{wang2017pos} W. Wang, A. C. den Brinker, S. Stuijk, and G. de Haan, ``Algorithmic Principles of Remote PPG,'' \textit{IEEE Trans. Biomed. Eng.}, vol. 64, no. 7, pp. 1479--1491, 2017.
+\bibitem{bobbia2019ubfc} S. Bobbia, R. Macwan, Y. Benezeth, A. Mansouri, and J. Dubois, ``Unsupervised skin tissue segmentation for remote photoplethysmography,'' \textit{Pattern Recognit. Lett.}, vol. 124, pp. 82--90, 2019.
+\bibitem{gu2023mamba} A. Gu and T. Dao, ``Mamba: Linear-Time Sequence Modeling with Selective State Spaces,'' \textit{arXiv:2312.00752}, 2023.
 \end{thebibliography}
 
 \end{document}

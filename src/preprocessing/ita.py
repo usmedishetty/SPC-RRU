@@ -66,7 +66,11 @@ class ITASkinClassifier:
         med_a = float(np.median(a_v))
         med_b = float(np.median(b_v))
 
-        denom = med_b if abs(med_b) > 1e-4 else (1e-4 if med_b >= 0 else -1e-4)
+        # Guard arctan pole under cool daylight white-balance where fair skin (L*>50) has slight negative b*
+        if med_L > 50.0 and med_b < 0.5:
+            denom = max(abs(med_b), 0.5)
+        else:
+            denom = med_b if abs(med_b) > 1e-4 else (1e-4 if med_b >= 0 else -1e-4)
         ita_deg = float(np.arctan((med_L - 50.0) / denom) * (180.0 / np.pi))
 
         # Pixel-wise ITA dispersion for vitiligo / pigment heterogeneity sensing

@@ -109,8 +109,9 @@ function results = process_round1(video_path, ref_path, output_mat_path, conditi
         mean_c = mean(sub_c, 2) + 1e-6;
         Cn = sub_c ./ mean_c - 1.0;
 
-        S1 = Cn(1, :) - Cn(2, :);
-        S2 = Cn(1, :) + Cn(2, :) - 2.0 * Cn(3, :);
+        % Wang et al. IEEE TBME 2017 [R, G, B] POS projection: S1 = G - B, S2 = -2R + G + B
+        S1 = Cn(2, :) - Cn(3, :);
+        S2 = -2.0 * Cn(1, :) + Cn(2, :) + Cn(3, :);
         alpha = std(S1) / (std(S2) + 1e-6);
 
         h_win = S1 + alpha * S2;

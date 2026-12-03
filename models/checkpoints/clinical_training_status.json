@@ -1,15 +1,15 @@
 {
-  "phase": "Stage1-Main",
-  "epoch": 34,
-  "total_epochs": 140,
-  "train_loss": 18.5351,
-  "val_clean_mae": 13.55,
-  "val_c1_mae": 13.95,
-  "val_c5_mae": 14.07,
-  "val_c7_mae": 13.45,
-  "val_ubfc_mae": 4.52,
-  "composite_val_mae": 13.71,
-  "best_composite_mae": 12.2,
+  "phase": "Fold2-S2",
+  "epoch": 31,
+  "total_epochs": 45,
+  "train_loss": 19.9639,
+  "val_clean_mae": 15.95,
+  "val_c1_mae": 16.09,
+  "val_c5_mae": 15.53,
+  "val_c7_mae": 16.11,
+  "val_ubfc_mae": 4.45,
+  "composite_val_mae": 15.92,
+  "best_composite_mae": 14.5,
   "is_best": false,
-  "timestamp": 1796304427.8655562
+  "timestamp": 1796305908.628472
 }

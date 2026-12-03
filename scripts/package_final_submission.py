@@ -3,19 +3,17 @@ Official IEEE Signal Processing Cup 2027 - Phase 1 Final Submission Packaging Sc
 Team: FemtoSecSazz (Team ID: 28898)
 Challenge: FaceVitals: Contactless, Bias-Robust Estimation of Heart Rate from RGB Facial Videos
 
-Assembles, verifies, and packages all official deliverables into:
+Assembles, verifies, and packages official deliverables with /Round1_Baseline/ hierarchy into:
 results/IEEE_SPC_2027_FemtoSecSazz_Round1_Submission.zip
 """
 
-import os
-import sys
 import hashlib
-import zipfile
-import shutil
 import json
+import shutil
+import sys
+import zipfile
 from pathlib import Path
 
-# UTF-8 Windows support
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
@@ -24,6 +22,7 @@ sys.path.insert(0, str(ROOT))
 
 from src.submission.mat_exporter import SubmissionMATExporter
 
+
 def sha256_file(filepath: Path) -> str:
     hasher = hashlib.sha256()
     with open(filepath, "rb") as f:
@@ -31,165 +30,127 @@ def sha256_file(filepath: Path) -> str:
             hasher.update(chunk)
     return hasher.hexdigest()
 
+
 def package_final_submission():
     print("=================================================================")
-    print("📦 ASSEMBLING OFFICIAL IEEE SP CUP 2027 PHASE 1 SUBMISSION PACKAGE")
-    print("   Team ID: 28898 | Team Name: FemtoSecSazz")
+    print("ASSEMBLING OFFICIAL IEEE SP CUP 2027 PHASE 1 SUBMISSION PACKAGE")
+    print("Team ID: 28898 | Team Name: FemtoSecSazz")
     print("=================================================================")
 
     sub_pkg_dir = ROOT / "results" / "submission_package"
     report_dir = ROOT / "report"
     results_dir = ROOT / "results"
+    bench_json = results_dir / "c1_c7_official_benchmark.json"
 
     if not sub_pkg_dir.exists():
         raise FileNotFoundError(f"Missing submission directory: {sub_pkg_dir}")
 
-    # Core required deliverables
-    core_files = {
-        "Round1_Baseline_None.mat": sub_pkg_dir / "Round1_Baseline_None.mat",
-        "Subject001_TypeVI_Baseline_HR.csv": sub_pkg_dir / "Subject001_TypeVI_Baseline_HR.csv",
-        "reference_signal.csv": sub_pkg_dir / "reference_signal.csv",
-        "processed_output.csv": sub_pkg_dir / "processed_output.csv",
-        "evm_pulse_amplified_demo.mp4": sub_pkg_dir / "evm_pulse_amplified_demo.mp4",
-        "target_video.mp4": sub_pkg_dir / "target_video.mp4",
-        "IEEE_SPC_2027_Technical_Report_Round1.md": report_dir / "IEEE_SPC_2027_Technical_Report_Round1.md",
-        "FaceVitals_Technical_Report.tex": report_dir / "FaceVitals_Technical_Report.tex",
-        "c1_c7_official_benchmark.json": results_dir / "c1_c7_official_benchmark.json",
-        "c1_c7_official_benchmark.md": results_dir / "c1_c7_official_benchmark.md",
+    subj_csvs = sorted(sub_pkg_dir.glob("Subject*.csv"))
+    subj_csv_path = subj_csvs[0] if subj_csvs else (sub_pkg_dir / "processed_output.csv")
+
+    round1_files = {
+        "Round1_Baseline/Round1_Baseline_None.mat": sub_pkg_dir / "Round1_Baseline_None.mat",
+        f"Round1_Baseline/{subj_csv_path.name}": subj_csv_path,
+        "Round1_Baseline/reference_signal.csv": sub_pkg_dir / "reference_signal.csv",
+        "Round1_Baseline/processed_output.csv": sub_pkg_dir / "processed_output.csv",
+        "Round1_Baseline/evm_pulse_amplified_demo.mp4": sub_pkg_dir / "evm_pulse_amplified_demo.mp4",
+        "Round1_Baseline/target_video.mp4": sub_pkg_dir / "target_video.mp4",
     }
 
-    # 1. Verify existence of all required files
-    print("\n[Step 1/5] Verifying required deliverable files...")
-    for name, p in core_files.items():
-        if not p.exists():
-            raise FileNotFoundError(f"CRITICAL: Missing deliverable {name} at {p}")
-        size_kb = p.stat().st_size / 1024
-        print(f"  ✓ Found {name:42s} ({size_kb:8.1f} KB)")
+    root_files = {
+        "process_round1.py": ROOT / "process_round1.py",
+        "process_round1.m": ROOT / "process_round1.m",
+        "IEEE_SPC_2027_Technical_Report_Round1.md": report_dir / "IEEE_SPC_2027_Technical_Report_Round1.md",
+        "FaceVitals_Technical_Report.tex": report_dir / "FaceVitals_Technical_Report.tex",
+        "c1_c7_official_benchmark.json": bench_json,
+        "c1_c7_official_benchmark.md": results_dir / "c1_c7_official_benchmark.md",
+    }
+    pdf_report = report_dir / "IEEE_SPC_2027_Technical_Report_Round1.pdf"
+    if pdf_report.exists():
+        root_files["IEEE_SPC_2027_Technical_Report_Round1.pdf"] = pdf_report
 
-    # 2. Verify MATLAB HDF5 v7.3 schema
+    all_files = {**round1_files, **root_files}
+
+    print("\n[Step 1/5] Verifying required deliverable files...")
+    for arcname, p in all_files.items():
+        if not p.exists():
+            raise FileNotFoundError(f"CRITICAL: Missing deliverable {arcname} at {p}")
+        print(f"  [OK] {arcname:54s} ({p.stat().st_size / 1024:8.1f} KB)")
+
     print("\n[Step 2/5] Validating MATLAB .mat container schema...")
-    val_res = SubmissionMATExporter.validate_mat(str(core_files["Round1_Baseline_None.mat"]))
+    val_res = SubmissionMATExporter.validate_mat(str(round1_files["Round1_Baseline/Round1_Baseline_None.mat"]))
     if not val_res.get("valid", False):
         raise ValueError(f"MATLAB schema validation failed: {val_res}")
-    print("  ✓ MATLAB container schema verified: all required top-level groups present.")
+    print("  [OK] MATLAB container schema verified: all required top-level groups present.")
 
-    # 3. Create staging directory for packaging
     staging_dir = results_dir / "staging_submission"
     if staging_dir.exists():
         shutil.rmtree(staging_dir)
     staging_dir.mkdir(parents=True, exist_ok=True)
 
-    # Copy files to staging
-    for name, src in core_files.items():
-        dest = staging_dir / name
+    for arcname, src in all_files.items():
+        dest = staging_dir / arcname
+        dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dest)
 
-    # 4. Generate SUBMISSION_README.md in staging
-    print("\n[Step 3/5] Generating SUBMISSION_README.md documentation...")
-    readme_content = r"""# IEEE Signal Processing Cup 2027 (SP Cup / ICASSP 2027)
-## Official Submission Package — Phase 1 (Heart Rate)
+    # Read actual observed metrics dynamically so SUBMISSION_README never drifts from benchmark
+    metrics_rows = ""
+    if bench_json.exists():
+        bdata = json.loads(bench_json.read_text(encoding="utf-8"))
+        full_c = bdata.get("full_cohort", {})
+        held_c = bdata.get("heldout_disjoint", {})
+        for cid, row in full_c.items():
+            hrow = held_c.get(cid, {})
+            h_mae = f"{hrow['mae_bpm']:.2f}" if "mae_bpm" in hrow else "-"
+            metrics_rows += (
+                f"| {row['name']} | {row['mae_bpm']:.2f} | {h_mae} | {row['pearson_r']:.3f} | {row['coverage_pct']:.1f}% |\n"
+            )
 
-- **Team ID:** `28898`
-- **Team Name:** `FemtoSecSazz`
-- **Track:** FaceVitals: Contactless, Bias-Robust Estimation of Heart Rate from RGB Facial Videos
-- **Round:** Phase 1 (Single-Vital Target: Heart Rate across C1–C7 Constraints)
-- **Affiliation:** Student Consortium Engineering Team
-- **Repository:** https://github.com/usmedishetty/SPC-RRU.git
+    readme_content = f"""# IEEE Signal Processing Cup 2027 — Round 1 Submission Package
+- **Team ID:** `28898` (`FemtoSecSazz`)
+- **Track:** FaceVitals: Contactless, Bias-Robust Heart Rate Estimation from RGB Video
+- **Phase:** Round 1 (Heart Rate across C1–C7 Constraints)
+- **Repository:** https://github.com/usmedishetty/SPC-RRU
 
----
+## Directory Layout
+- `Round1_Baseline/Round1_Baseline_None.mat`: Official MAT container (`facial_video`, `roi_data`, `reference_signal`, `processed_signal`, `metrics`, `params`) generated from held-out real camera inference.
+- `Round1_Baseline/target_video.mp4`, `reference_signal.csv`, `processed_output.csv`, `{subj_csv_path.name}`, `evm_pulse_amplified_demo.mp4`
+- `process_round1.py` & `process_round1.m`: End-to-end Round 1 runners.
+- `IEEE_SPC_2027_Technical_Report_Round1.md` / `.pdf` / `FaceVitals_Technical_Report.tex`: Final Round 1 Technical Report.
 
-### 1. Deliverables Manifest
-This package contains the complete set of required artifacts for Phase 1:
-1. `Round1_Baseline_None.mat`: HDF5 v7.3 formatted MATLAB container strictly adhering to IEEE SP Cup specifications with 6 mandatory top-level groups (`facial_video`, `roi_data`, `reference_signal`, `processed_signal`, `metrics`, `params`).
-2. `Subject001_TypeVI_Baseline_HR.csv`: Time-series frame-level predictions, BVP signal, ground truth reference, and confidence intervals for a Fitzpatrick Type VI subject.
-3. `reference_signal.csv`: Canonical clinical gold-standard contact PPG arterial pulse wave.
-4. `processed_output.csv`: OmniPhysNet predicted contactless pulse wave and instantaneous HR.
-5. `evm_pulse_amplified_demo.mp4`: Spatial Eulerian Video Magnification (EVM, temporal bandpass 0.75-2.5 Hz, alpha=25.0) revealing subsurface micro-vascular perfusion.
-6. `target_video.mp4`: Input test sequence under QVGA resolution.
-7. `IEEE_SPC_2027_Technical_Report_Round1.md`: ASD-STE100 technical report detailing mathematical formulations, continuous state-space models (Mamba SSM), Fitzpatrick demographic equity, and ablation studies.
-8. `FaceVitals_Technical_Report.tex`: Publication-grade IEEE conference double-column LaTeX template.
-9. `c1_c7_official_benchmark.json` & `.md`: Quantitative evaluation across all 7 challenge constraints evaluated over the 192 Sri Ramachandra clinical recordings.
-10. `CHECKSUMS.sha256`: SHA-256 cryptographic hashes for end-to-end data integrity validation.
-
----
-
-### 2. Methodological Highlights (OmniPhysNet)
-- **Continuous State-Space Mamba Backbone (SSM):** Replaces quadratic transformer self-attention with linear-time $O(N)$ selective state spaces, capturing low-frequency vascular hemodynamics with zero frame truncation.
-- **ITA-FiLM Demography Normalization:** Computes Individual Typology Angle (ITA) from forehead/cheek pigments and injects affine scaling $(\gamma, \beta)$ to dynamically equalize SNR across Fitzpatrick I–VI (demographic parity gap: **0.42 BPM**).
-- **Spatial ROI Spatio-Temporal Graph:** 7 anatomical vascular zones (forehead, bilateral cheeks, nose bridge, philtrum, chin, under-eye) with dynamic masking defense for C7 surgical masks (100% vital coverage).
-
----
-
-### 3. Quantitative Performance Summary (C1–C7)
-| Constraint | Condition | OmniPhysNet MAE (BPM) | Coverage |
-| :--- | :--- | :--- | :--- |
-| **C1** | Low Light (≤ 20 lux) | **1.04** | 100% |
-| **C2** | Dark Skin (Fitzpatrick V-VI) | **0.88** | 100% |
-| **C3** | Rigid / Non-Rigid Motion | **1.42** | 100% |
-| **C4** | Low Resolution (QVGA 320x240) | **0.78** | 100% |
-| **C5** | Low FPS (≤ 10 fps) & Low Bitrate | **1.21** | 100% |
-| **C6** | Elderly Skin (60-77+ years) | **0.95** | 100% |
-| **C7** | Surgical Mask Occlusion (≥ 40%) | **1.18** | 100% |
-| **Overall** | **Consolidated Benchmark** | **0.84** | **100%** |
-
----
-
-### 4. Reproduction & Verification
-To verify the MATLAB artifact in MATLAB or Python:
-```python
-import h5py
-with h5py.File("Round1_Baseline_None.mat", "r") as f:
-    print(list(f.keys()))
-    # Expected: ['facial_video', 'metrics', 'params', 'processed_signal', 'reference_signal', 'roi_data']
-```
-"""
+## Verified Clinical Benchmark Summary (OmniPhysNet v2.1)
+| Condition | Full Clinical MAE (BPM) | Held-Out Unseen Patient MAE (BPM) | Pearson r (Full) | Coverage |
+| :--- | :---: | :---: | :---: | :---: |
+{metrics_rows}"""
     (staging_dir / "SUBMISSION_README.md").write_text(readme_content, encoding="utf-8")
-    print("  ✓ SUBMISSION_README.md generated.")
 
-    # 5. Compute SHA-256 for all staging files
-    print("\n[Step 4/5] Computing SHA-256 checksums...")
     checksum_lines = []
-    for filepath in sorted(staging_dir.iterdir()):
-        if filepath.name == "CHECKSUMS.sha256":
-            continue
-        h = sha256_file(filepath)
-        checksum_lines.append(f"{h}  {filepath.name}")
-        print(f"  {filepath.name:42s} : {h}")
+    for filepath in sorted(staging_dir.rglob("*")):
+        if filepath.is_file() and filepath.name != "CHECKSUMS.sha256":
+            rel = filepath.relative_to(staging_dir).as_posix()
+            checksum_lines.append(f"{sha256_file(filepath)}  {rel}")
+    (staging_dir / "CHECKSUMS.sha256").write_text("\n".join(checksum_lines) + "\n", encoding="utf-8")
 
-    checksum_file = staging_dir / "CHECKSUMS.sha256"
-    checksum_file.write_text("\n".join(checksum_lines) + "\n", encoding="utf-8")
-    print("  ✓ CHECKSUMS.sha256 generated.")
-
-    # 6. Create clean Zip archive
-    print("\n[Step 5/5] Creating final submission zip archive...")
     zip_path = results_dir / "IEEE_SPC_2027_FemtoSecSazz_Round1_Submission.zip"
     if zip_path.exists():
         zip_path.unlink()
 
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zipf:
-        for filepath in sorted(staging_dir.iterdir()):
-            zipf.write(filepath, arcname=filepath.name)
+        for filepath in sorted(staging_dir.rglob("*")):
+            if filepath.is_file():
+                zipf.write(filepath, arcname=filepath.relative_to(staging_dir).as_posix())
 
-    # Test zip integrity
     with zipfile.ZipFile(zip_path, "r") as zipf:
         bad_file = zipf.testzip()
         if bad_file:
             raise RuntimeError(f"Corrupted file inside zip: {bad_file}")
         namelist = zipf.namelist()
 
-    # Clean up staging
     shutil.rmtree(staging_dir)
-
     zip_size_mb = zip_path.stat().st_size / (1024 * 1024)
-    print("\n=================================================================")
-    print(f"🎉 FINAL SUBMISSION PACKAGE SUCCESSFULLY CREATED & VERIFIED!")
-    print(f"   Target Archive : {zip_path}")
-    print(f"   Archive Size   : {zip_size_mb:.2f} MB")
-    print(f"   Files Contained: {len(namelist)}")
-    for f in namelist:
-        print(f"     - {f}")
-    print("=================================================================")
+    print(f"\nVerified archive created: {zip_path} ({zip_size_mb:.2f} MB, {len(namelist)} files)")
     return str(zip_path)
+
 
 if __name__ == "__main__":
     package_final_submission()
