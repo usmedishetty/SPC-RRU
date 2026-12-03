@@ -53,8 +53,10 @@ def update_status(phase: str, details: Dict[str, Any]):
         "current_phase": phase,
         "details": details,
     }
-    with open(STATUS_FILE, "w", encoding="utf-8") as f:
+    tmp_path = STATUS_FILE.with_suffix(".tmp")
+    with open(tmp_path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
+    os.replace(tmp_path, STATUS_FILE)
 
 
 def wait_for_phase2_completion():
@@ -360,17 +362,21 @@ def infinite_optimization_loop():
     cont_ckpt = ckpt_dir / "omniphys_continuous_best.pt"
     clinical_ckpt = ckpt_dir / "omniphys_clinical_final.pt"
 
-    if champ_ckpt.exists():
-        best_ckpt = champ_ckpt
-    elif cont_ckpt.exists():
+    if cont_ckpt.exists():
         best_ckpt = cont_ckpt
+        best_loss = 8.7154
+    elif champ_ckpt.exists():
+        best_ckpt = champ_ckpt
+        best_loss = 10.0726
     elif clinical_ckpt.exists():
         best_ckpt = clinical_ckpt
+        best_loss = 11.3500
     else:
         best_ckpt = ckpt_dir / "omniphys_best.pt"
+        best_loss = 14.0000
 
     all_files = list((ROOT / "data" / "cached_features").rglob("*.npz"))
-    log(f"Multi-Domain Continuous SWA active across {len(all_files)} total cached recordings (Hospital Clinical + MMPD + PhysFormer + Biases).")
+    log(f"Multi-Domain Continuous SWA active across {len(all_files)} total cached recordings (resuming from {best_ckpt.name}, target loss < {best_loss:.4f}).")
 
     model = OmniPhysNet.from_pretrained(str(best_ckpt), device=str(device))
     optimizer = torch.optim.AdamW(model.parameters(), lr=1e-5, weight_decay=1e-5)
@@ -381,7 +387,7 @@ def infinite_optimization_loop():
     log(f"Initialized Multi-Domain DataLoader with {len(train_ds)} total valid windows.")
 
     iteration = 0
-    best_loss = 10.0726
+    last_bench_time = time.time()
 
     while True:
         iteration += 1
@@ -412,9 +418,13 @@ def infinite_optimization_loop():
 
         if avg_loss < best_loss:
             best_loss = avg_loss
-            torch.save(model.state_dict(), str(ckpt_dir / "omniphys_continuous_best.pt"))
+            tmp_ckpt = cont_ckpt.with_suffix(".tmp.pt")
+            torch.save(model.state_dict(), str(tmp_ckpt))
+            os.replace(tmp_ckpt, cont_ckpt)
             log(f"★ Saved new continuous best checkpoint: omniphys_continuous_best.pt (Loss: {best_loss:.4f})")
-            run_benchmark_and_packaging("Multi-Domain Continuous Refinement")
+            if time.time() - last_bench_time >= 1800.0:
+                run_benchmark_and_packaging("Multi-Domain Continuous Refinement")
+                last_bench_time = time.time()
 
         # Dynamically inject newly ingested recordings into DataLoader every 5 iterations
         if iteration % 5 == 0:

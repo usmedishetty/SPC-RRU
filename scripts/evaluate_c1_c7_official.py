@@ -40,24 +40,26 @@ from src.preprocessing.degradation import PhysicalDegradationSimulator
 from src.preprocessing.ita import ITASkinClassifier
 
 
-def run_c1_c7_benchmark():
+def run_c1_c7_benchmark(ckpt_path: str = None):
     print("=== COMMENCING OFFICIAL IEEE SPC 2027 C1 - C7 BENCHMARK ===")
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     pos_alg = POSAlgorithm(fps=30.0)
     print(f"Executing on compute device: {device}")
 
-    # Check for best checkpoint
+    # Check for best checkpoint (prioritize latest continuous best over earlier champion)
     ckpt_dir = Path(ROOT) / "models" / "checkpoints"
-    champ_ckpt = ckpt_dir / "omniphys_round1_champion.pt"
     cont_ckpt = ckpt_dir / "omniphys_continuous_best.pt"
+    champ_ckpt = ckpt_dir / "omniphys_round1_champion.pt"
     final_ckpt = ckpt_dir / "omniphys_clinical_final.pt"
     clinical_ckpt = ckpt_dir / "omniphys_clinical_best.pt"
     base_ckpt = ckpt_dir / "omniphys_best.pt"
 
-    if champ_ckpt.exists():
-        ckpt_to_use = champ_ckpt
+    if ckpt_path is not None and Path(ckpt_path).exists():
+        ckpt_to_use = Path(ckpt_path)
     elif cont_ckpt.exists():
         ckpt_to_use = cont_ckpt
+    elif champ_ckpt.exists():
+        ckpt_to_use = champ_ckpt
     elif final_ckpt.exists():
         ckpt_to_use = final_ckpt
     elif clinical_ckpt.exists():
