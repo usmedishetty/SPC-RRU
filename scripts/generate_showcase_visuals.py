@@ -165,11 +165,12 @@ def _render_opencv_hud_frame(
 
 def _load_models(device: torch.device) -> List[OmniPhysNet]:
     ckpt_dir = ROOT / "models" / "checkpoints"
+    v32_folds = sorted(ckpt_dir.glob("omniphys_v32_fold*.pt"))
     v3_folds = sorted(ckpt_dir.glob("omniphys_v3_fold*.pt"))
     v2_folds = sorted(ckpt_dir.glob("omniphys_v2_fold*.pt"))
-    folds = v3_folds if v3_folds else v2_folds
+    folds = v32_folds if v32_folds else (v3_folds if v3_folds else v2_folds)
     if not folds:
-        folds = [c for c in [ckpt_dir / "omniphys_v3_rank1_best.pt", ckpt_dir / "omniphys_v2_rank1_best.pt", ckpt_dir / "omniphys_round1_quality_best.pt"] if c.exists()][:1]
+        folds = [c for c in [ckpt_dir / "omniphys_v32_rank1_best.pt", ckpt_dir / "omniphys_v3_rank1_best.pt", ckpt_dir / "omniphys_v2_rank1_best.pt", ckpt_dir / "omniphys_round1_quality_best.pt"] if c.exists()][:1]
     out = []
     for ck in folds:
         m = OmniPhysNet.from_pretrained(str(ck), device=str(device))
@@ -277,7 +278,7 @@ def build_direct_roi_frames(models: List[OmniPhysNet], device: torch.device) -> 
         <text x="16" y="132" font-size="11.5" text-anchor="middle" transform="rotate(-90 16,132)" fill="#111827">Normalized BVP (a.u.)</text>
         <rect x="392" y="38" width="198" height="36" fill="#ffffff" fill-opacity="0.9" stroke="#d1d5db"/>
         <line x1="400" y1="50" x2="424" y2="50" stroke="#9ca3af" stroke-width="2"/><text x="430" y="54" font-size="10.5" fill="#111827">CMS50E Finger PPG</text>
-        <line x1="400" y1="66" x2="424" y2="66" stroke="#1f77b4" stroke-width="2.2"/><text x="430" y="70" font-size="10.5" fill="#111827">OmniPhysNet {'v3.1' if models[0].hr_n_bins > 100 else 'v2.1'} BVP</text>
+        <line x1="400" y1="66" x2="424" y2="66" stroke="#1f77b4" stroke-width="2.2"/><text x="430" y="70" font-size="10.5" fill="#111827">OmniPhysNet {'v3.2' if (ROOT / 'models' / 'checkpoints' / 'omniphys_v32_fold0.pt').exists() else ('v3.1' if models[0].hr_n_bins > 100 else 'v2.1')} BVP</text>
       </svg>
       <svg width="625" height="280" viewBox="0 0 625 280">
         <text x="328" y="18" font-size="13" font-weight="600" text-anchor="middle" fill="#111827">{models[0].hr_n_bins}-Bin Spectral Distribution (GT={wave_gt_hr:.1f} BPM, Pred={wave_pred_hr:.1f} BPM)</text>
@@ -377,7 +378,7 @@ def build_benchmark_and_ba_figures(models: List[OmniPhysNet], device: torch.devi
     held_c = bdata.get("heldout_disjoint", {})
     ubfc_c = bdata.get("heldout_ubfc", {})
     multi_c = bdata.get("heldout_multidomain", {})
-    ver_tag = "v3.1" if models[0].hr_n_bins > 100 else "v2.1"
+    ver_tag = "v3.2" if (ROOT / "models" / "checkpoints" / "omniphys_v32_fold0.pt").exists() else ("v3.1" if models[0].hr_n_bins > 100 else "v2.1")
 
     conds = ["Baseline", "C1", "C2", "C3", "C4", "C5", "C6", "C7"]
     bars_svg = []

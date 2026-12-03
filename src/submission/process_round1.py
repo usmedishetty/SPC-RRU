@@ -62,12 +62,14 @@ ZONE_ORDER = (
 
 
 def _load_omniphys_ensemble(device: torch.device) -> List[OmniPhysNet]:
-    """Load available v3 (preferred) or v2.1 ensemble folds / best Round 1 checkpoint."""
+    """Load available v3.2 (preferred), v3.1, or v2.1 ensemble folds / best Round 1 checkpoint."""
     ckpt_dir = ROOT / "models" / "checkpoints"
+    v32_folds = sorted(ckpt_dir.glob("omniphys_v32_fold*.pt"))
     v3_folds = sorted(ckpt_dir.glob("omniphys_v3_fold*.pt"))
     v2_folds = sorted(ckpt_dir.glob("omniphys_v2_fold*.pt"))
-    folds = v3_folds if v3_folds else v2_folds
+    folds = v32_folds if v32_folds else (v3_folds if v3_folds else v2_folds)
     candidates = [
+        ckpt_dir / "omniphys_v32_rank1_best.pt",
         ckpt_dir / "omniphys_v3_rank1_best.pt",
         ckpt_dir / "omniphys_v2_rank1_best.pt",
         ckpt_dir / "omniphys_round1_quality_best.pt",
@@ -151,7 +153,8 @@ def run_round1_pipeline(
     width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
 
-    print(f"[FACEVITALS v3.1 START] Video: {video_path} | {width}x{height} @ {fps:.1f} fps | {total_frames} frames")
+    ver_s = "v3.2" if (ROOT / "models" / "checkpoints" / "omniphys_v32_fold0.pt").exists() else "v3.1"
+    print(f"[FACEVITALS {ver_s} START] Video: {video_path} | {width}x{height} @ {fps:.1f} fps | {total_frames} frames")
 
     retinex = RetinexDecomposer(scales=[15, 80, 250], lux_threshold=50.0)
     tracker = FacialROITracker(detect_interval=max(1, int(round(fps / 5.0))))

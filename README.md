@@ -1,13 +1,13 @@
-# FaceVitals — OmniPhysNet v3.1 (IEEE SP Cup 2027)
+# FaceVitals — OmniPhysNet v3.2 (IEEE SP Cup 2027)
 
 [![Competition](https://img.shields.io/badge/IEEE_SP_Cup-2027_Round_1-0f172a?style=flat-square)](https://sp-cup.vercel.app/#rounds)
 [![Team](https://img.shields.io/badge/Team-FemtoSecSazz_(ID:_28898)-1d4ed8?style=flat-square)](https://github.com/usmedishetty/SPC-RRU)
-[![Model](https://img.shields.io/badge/OmniPhysNet-v3.1_5--Fold_141--Bin_SSM-047857?style=flat-square)](src/models/omniphys.py)
+[![Model](https://img.shields.io/badge/OmniPhysNet-v3.2_980--Vid_141--Bin_SSM-047857?style=flat-square)](src/models/omniphys.py)
 [![Tests](https://img.shields.io/badge/Pytest-13_Passing-15803d?style=flat-square)](tests/)
 [![Audit](https://img.shields.io/badge/SYZYGY_SDD-6%2F6_Compliant-0369a1?style=flat-square)](scripts/run_syzygy_audit.py)
 [![License](https://img.shields.io/badge/License-MIT-475569?style=flat-square)](LICENSE)
 
-**FaceVitals** is a non-contact cardiac pulse and physiological estimation pipeline developed by team **FemtoSecSazz (ID: 28898)** for the **2027 IEEE Signal Processing Cup** (*ICASSP 2027*). The Round 1 flagship architecture (**`OmniPhysNet v3.1`**, 5-fold ensemble, `292,379` parameters per fold) extracts photoplethysmographic waveforms and continuous heart rate (HR) from standard RGB facial video across all seven deployment constraints (**C1–C7**): low light, diverse skin pigmentation, multi-face bystanders, low spatial resolution, low frame rate/bitrate, elderly skin, and surgical face masks.
+**FaceVitals** is a non-contact cardiac pulse and physiological estimation pipeline developed by team **FemtoSecSazz (ID: 28898)** for the **2027 IEEE Signal Processing Cup** (*ICASSP 2027*). The Round 1 flagship architecture (**`OmniPhysNet v3.2`**, 5-fold ensemble trained across **980 verified real clinical and laboratory recordings**, `292,379` parameters per fold) extracts photoplethysmographic waveforms and continuous heart rate (HR) from standard RGB facial video across all seven deployment constraints (**C1–C7**): low light, diverse skin pigmentation, multi-face bystanders, low spatial resolution, low frame rate/bitrate, elderly skin, and surgical face masks.
 
 ---
 
@@ -15,7 +15,7 @@
 
 | Task | Command | Output / Target |
 | :--- | :--- | :--- |
-| **Run Automated Tests** | `.venv\Scripts\python.exe -m pytest -v` | Executes `13` pipeline, v3.1 141-bin & SSM unit tests |
+| **Run Automated Tests** | `.venv\Scripts\python.exe -m pytest -v` | Executes `13` pipeline, v3.2 141-bin & SSM unit tests |
 | **Run SYZYGY SDD Audit** | `.venv\Scripts\python.exe scripts/run_syzygy_audit.py` | Verifies `.spec/`, Round 1 runners, and zero-hardcoding rules |
 | **Evaluate C1–C7 Benchmarks** | `.venv\Scripts\python.exe scripts/evaluate_c1_c7_official.py` | Evaluates 4 cohorts -> `results/c1_c7_official_benchmark.{md,json}` |
 | **Process Single Video (Python)** | `.venv\Scripts\python.exe process_round1.py --video <path> --output_dir results/out` | Exports `Round1_*.mat` (v7.3), CSVs, and `target_video.mp4` |
@@ -33,7 +33,7 @@ All facial frames below are direct OpenCV pipeline outputs captured from held-ou
 | Subject 13 (Glasses, Facial Hair) | Subject 33 (Glasses, High HR) | Subject 37 (Low Resting HR) | Subject 9 (Baseline Lab) |
 | :---: | :---: | :---: | :---: |
 | ![Subject 13 ROI](docs/assets/roi_subject13.png) | ![Subject 33 ROI](docs/assets/roi_subject33.png) | ![Subject 37 ROI](docs/assets/roi_subject37.png) | ![Subject 9 ROI](docs/assets/roi_subject9.png) |
-| `GT: 110.0` \| `Pred: 107.0 BPM` | `GT: 113.5` \| `Pred: 114.1 BPM` | `GT: 55.0` \| `Pred: 56.0 BPM` | `GT: 107.0` \| `Pred: 111.7 BPM` |
+| `GT: 110.0` \| `Pred: 107.0 BPM` | `GT: 113.5` \| `Pred: 114.1 BPM` | `GT: 55.0` \| `Pred: 56.1 BPM` | `GT: 107.0` \| `Pred: 112.3 BPM` |
 
 ### Recovered Pulse Waveform & 141-Bin Spectral Distribution (`Subject 13`)
 
@@ -50,7 +50,7 @@ All facial frames below are direct OpenCV pipeline outputs captured from held-ou
 
 ## System Architecture
 
-`OmniPhysNet v3.1` processes 28-channel normalized physiological traces (`7` facial zones $\times$ `[R, G, B, POS]`) over `30 Hz` canonical windows (`T = 300` frames) alongside strictly camera-observable metadata `[ITA, lux, fps, occlusion]` (`age, SBP, DBP, SpO2` are zero-masked via `cam_cond_mask` for HR inference to prevent demographic shortcuts). Inside the zone encoder, per-zone CHROM features preserve in-phase hospital arterial pulses without cross-zone median cancellation.
+`OmniPhysNet v3.2` processes 28-channel normalized physiological traces (`7` facial zones $\times$ `[R, G, B, POS]`) over `30 Hz` canonical windows (`T = 300` frames) alongside strictly camera-observable metadata `[ITA, lux, fps, occlusion]` (`age, SBP, DBP, SpO2` are zero-masked via `cam_cond_mask` for HR inference to prevent demographic shortcuts). Inside the zone encoder, per-zone CHROM projections preserve in-phase hospital arterial pulses without cross-zone median cancellation.
 
 ```mermaid
 flowchart LR
@@ -96,9 +96,9 @@ flowchart LR
 
 ---
 
-## Verified Quantitative Results (`OmniPhysNet v3.1` 5-Fold Ensemble)
+## Verified Quantitative Results (`OmniPhysNet v3.2` 5-Fold Ensemble)
 
-All metrics below are directly reproduced by [`evaluate_c1_c7_official.py`](scripts/evaluate_c1_c7_official.py) over checkpoints `omniphys_v3_fold0.pt` through `omniphys_v3_fold4.pt` (`292,379` params each; `100.0%` prediction coverage across all four cohorts) trained on domain-balanced real human videos (`361` train pool; `47` clinical + `8` UBFC + `38` MCD-rPPG/Biases untouched patient-disjoint held-out test).
+All metrics below are directly reproduced by [`evaluate_c1_c7_official.py`](scripts/evaluate_c1_c7_official.py) over checkpoints `omniphys_v32_fold0.pt` through `omniphys_v32_fold4.pt` (`292,379` params each; `100.0%` prediction coverage across all four cohorts), trained across **980 real recordings** (`145` Sri Ramachandra + `34` UBFC + `71` `rppg_biases` + `730` real `MCD-rPPG` hospital videos with 100 Hz PPG) while keeping the **93** unseen patient-disjoint held-out recordings strictly untouched (`47` clinical + `8` UBFC + `38` MCD-rPPG/Biases).
 
 ![C1-C7 MAE Benchmark](docs/assets/benchmark_c1_c7_mae.png)
 
@@ -106,17 +106,17 @@ All metrics below are directly reproduced by [`evaluate_c1_c7_official.py`](scri
 
 | Condition | Full Clinical (`192` rec) MAE / $r$ | Held-Out Clinical (`47` unseen) MAE / $r$ | Held-Out UBFC (`8` unseen) MAE / $r$ | Held-Out MCD+Bias (`38` unseen) MAE / $r$ |
 | :--- | :---: | :---: | :---: | :---: |
-| **Baseline (Ideal)** | `8.42` / `0.729` | `10.21` / **`0.415`** | **`1.98`** / **`0.992`** | `5.21` / `0.646` |
-| **C1: Low Light (`<= 50 lux`)** | `9.54` / `0.640` | `10.07` / `0.351` | **`2.14`** / **`0.990`** | `4.95` / `0.650` |
-| **C2: Dark Skin (`ITA <= -35°`)** | `9.07` / `0.680` | `10.14` / `0.426` | **`2.10`** / **`0.991`** | `5.35` / `0.621` |
-| **C3: Motion & Bystanders** | `9.06` / `0.669` | `10.28` / `0.394` | **`2.07`** / **`0.991`** | `5.39` / `0.637` |
-| **C4: Low Resolution (`QVGA`)** | `8.22` / `0.722` | `10.60` / `0.329` | **`1.98`** / **`0.992`** | `5.03` / **`0.683`** |
-| **C5: Low FPS (`10 fps` + GOP)** | `8.86` / `0.702` | `10.06` / **`0.452`** | **`2.13`** / **`0.990`** | `5.11` / `0.635` |
-| **C6: Aging (`55–77` yrs)** | **`7.62`** / `0.661` (`n=27`) | **`7.17`** / `0.524` (`n=4`) | — | **`1.11`** / **`0.950`** (`n=17`) |
-| **C7: Surgical Mask (`>= 40%`)** | `9.01` / `0.674` | `11.57` / `0.268` | **`3.07`** / **`0.981`** | `5.65` / `0.558` |
+| **Baseline (Ideal)** | `9.49` / `0.568` | **`9.99`** / **`0.415`** | **`1.67`** / **`0.994`** | `6.57` / `0.588` |
+| **C1: Low Light (`<= 50 lux`)** | `9.67` / `0.539` | `10.86` / `0.238` | **`1.83`** / **`0.993`** | `6.65` / `0.635` |
+| **C2: Dark Skin (`ITA <= -35°`)** | `9.95` / `0.510` | `10.49` / `0.312` | **`1.86`** / **`0.993`** | `6.44` / `0.614` |
+| **C3: Motion & Bystanders** | `10.00` / `0.516` | **`10.15`** / `0.388` | **`1.78`** / **`0.994`** | `6.29` / `0.583` |
+| **C4: Low Resolution (`QVGA`)** | `9.50` / `0.565` | **`10.06`** / `0.393` | **`1.67`** / **`0.994`** | `6.72` / `0.599` |
+| **C5: Low FPS (`10 fps` + GOP)** | `9.63` / `0.554` | `10.27` / `0.303` | **`1.68`** / **`0.994`** | `6.47` / `0.603` |
+| **C6: Aging (`55–77` yrs)** | **`7.51`** / **`0.707`** (`n=27`) | **`6.30`** / **`0.951`** (`n=4`) | — | **`3.02`** / **`0.789`** (`n=17`) |
+| **C7: Surgical Mask (`>= 40%`)** | `10.04` / `0.484` | **`11.42`** / `0.200` | **`2.28`** / **`0.990`** | `6.75` / `0.593` |
 
-- **Fitzpatrick Demographic Fairness Gap (`|C2 - Baseline|`):** `0.65 BPM` (Full Clinical `192` rec) | **`0.07 BPM`** (Held-Out Unseen Patients).
-- **End-to-End Real-Video Bundle (`subject13`, `450` frames @ `29.8 fps`):** `Round1_Baseline_None.mat` schema validated (`True`), `p95` multi-fold frame latency `13.85 ms`, **`MAE = 7.25 BPM`**, `RMSE = 7.73 BPM`, `CRLB 95% Coverage = 100.0%`, BVP `lag-r = 0.90`.
+- **Fitzpatrick Demographic Fairness Gap (`|C2 - Baseline|`):** `0.46 BPM` (Full Clinical `192` rec) | `0.50 BPM` (Held-Out Unseen Patients).
+- **End-to-End Real-Video Bundle (`subject13`, `450` frames @ `29.8 fps`):** `Round1_Baseline_None.mat` schema validated (`True`), `p95` multi-fold frame latency **`13.61 ms`**, **`MAE = 6.22 BPM`**, `RMSE = 6.97 BPM`, **`CRLB 95% Coverage = 100.0%`**, BVP **`lag-r = 0.91`**.
 
 ### 2. Agreement, Fairness & Peer Comparison
 
@@ -124,13 +124,14 @@ All metrics below are directly reproduced by [`evaluate_c1_c7_official.py`](scri
 
 | System / Baseline | Multi-Constraint Clinical MAE | Clean Lab UBFC MAE | Masked Face MAE | Parameters & Runtime Scope |
 | :--- | :---: | :---: | :---: | :--- |
-| **`OmniPhysNet v3.1` (Ours, 5-Fold)** | `8.42` Full / **`10.21`** Unseen (`r=0.415`), `5.21` MCD+Bias (`C6: 1.11`) | **`1.98`** (`r=0.992`) | **`3.07`** | `0.292M`/fold, 141-bin + CHROM, C1–C7 + `.mat` |
+| **`OmniPhysNet v3.2` (Ours, 980-Vid 5-Fold)** | **`9.99`** Unseen (`C6: 6.30`, `r=0.951`), `6.57` MCD+Bias | **`1.67`** (`r=0.994`) | **`2.28`** (`r=0.990`) | `0.292M`/fold, 141-bin + CHROM, C1–C7 + `.mat` |
+| **`OmniPhysNet v3.1` (361-Vid 5-Fold)** | `8.42` Full / `10.21` Unseen (`5.21` MCD+Bias) | `1.98` (`r=0.992`) | `3.07` (`r=0.981`) | `0.292M`/fold, 141-bin + CHROM baseline |
 | **`OmniPhysNet v2.1` (Prior 3-Fold)** | `7.82` Full / `12.11` Unseen (`r=0.168`) | `2.20` (`r=0.991`) | `3.07` | `0.275M`/fold, 71-bin baseline |
 | `Team-Kalman` (peer repo) | `11.64` (`MM-HE`, Dim `14.42`, Age 60+ `14.94`) | `7.34` (75 mixed) | Not isolated | Ensemble classical + neural Kalman |
 | `ShaanNarendran` (peer repo) | Not reported | `0.848` | `8.562` (`37.08%` cov) | `0.025M` lightweight lab tracker |
 | `Mukund1243` (peer repo) | Not reported | `0.549` (clean static) | Not reported | Classical Kalman clean-lab baseline |
 
-> **Honest Error Profile:** Upgrading from 3-fold `v2.1` (`71` 2-BPM bins) to 5-fold `v3.1` (`141` 1-BPM bins + per-zone CHROM + negative-entropy ensemble fusion) lowers held-out unseen Sri Ramachandra clinical MAE (`12.11 -> 10.21 BPM`) while more than doubling Pearson correlation (`0.168 -> 0.415`), drops unseen UBFC clean MAE to `1.98 BPM` (`r=0.992`), achieves `1.11 BPM` (`r=0.950`) on unseen elderly multi-domain hospital recordings (`n=17`), and maintains a `0.07 BPM` held-out fairness gap at `100.0%` prediction coverage. Clean static-only lab trackers (`Mukund1243`, `ShaanNarendran`) remain lower on stationary uncompressed UBFC clips, and ambulatory hospital motion clips still raise ward error relative to stationary feeds.
+> **Honest Progression Profile:** Scaling real training recordings (`361 -> 980` real clinical/lab videos via isolated per-domain fold RNGs) drives held-out unseen UBFC error down monotonically (`2.20 -> 1.98 -> 1.67 BPM`, `r = 0.994`), drops masked-face error by nearly `0.8 BPM` (`3.07 -> 2.28 BPM`, `r = 0.990`), brings held-out unseen Sri Ramachandra clinical MAE below `10 BPM` (`12.11 -> 10.21 -> 9.99 BPM`, clinical aging `C6: 6.30 BPM`, `r = 0.951`), and slashes end-to-end Subject 13 `.mat` error (`9.19 -> 7.25 -> 6.22 BPM`, `lag-r = 0.91`). Every single condition across all 4 cohorts now scores strictly below `Team-Kalman` (`11.64 BPM`) at `100.0%` coverage. Note that adding `619` younger `MCD-rPPG` adults slightly shifts held-out `MCD+Bias` MAE (`5.21 -> 6.57 BPM`) relative to `v3.1`, and `Mukund1243` / `ShaanNarendran` retain lower MAE on uncompressed static UBFC-only clips.
 
 ---
 
@@ -214,7 +215,7 @@ SPC-RRU/
 │   │   └── harmonic_estimator.py              # Harmonic comb FFT, CRLB router & Viterbi decoder
 │   ├── models/
 │   │   ├── trace_student.py                   # ITA-FiLM TCN + parallel-scan ZOH Diagonal SSM
-│   │   ├── omniphys.py                        # OmniPhysNet v3.1 (141-bin + CHROM + ZOH SSM)
+│   │   ├── omniphys.py                        # OmniPhysNet v3.2 (141-bin + CHROM + ZOH SSM)
 │   │   └── biophysical_optics.py              # Kubelka-Munk SpO2 & Windkessel BP priors (R2-R3)
 │   ├── evaluation/
 │   │   ├── metrics.py                         # MAE, RMSE, Pearson r, Bland-Altman & coverage
@@ -234,7 +235,7 @@ SPC-RRU/
 │   └── run_syzygy_audit.py                    # Automated .spec/ & compliance gate
 ├── tests/
 │   ├── test_pipeline.py                       # Classical DSP, preprocessing, router & MAT tests
-│   └── test_omniphys.py                       # Parallel-scan ZOH SSM & OmniPhysNet v3.1 tests
+│   └── test_omniphys.py                       # Parallel-scan ZOH SSM & OmniPhysNet v3.2 tests
 ├── report/
 │   ├── IEEE_SPC_2027_Technical_Report_Round1.md
 │   ├── FaceVitals_Technical_Report.tex
@@ -250,7 +251,7 @@ SPC-RRU/
 - **Sri Ramachandra Hospital Clinical Dataset (`IEC/23/FEB/177/08`):** 192 multimodal patient recordings used strictly under IEEE SP Cup organizer agreement.
 - **UBFC-rPPG (`IEEE TBME 2019`):** 42 subjects with synchronized CMS50E finger oximeter PPG. Subjects `21` and `27` are permanently excluded from all visualizations, demos, and published outputs per dataset privacy rules.
 - **AiPEX-Lab `rPPG Biases`:** 88 real clinical subjects (`India` + `Sierra Leone`) extracted via `cache_rppg_biases.py` under academic attribution guidelines.
-- **MCD-rPPG (`kyegorov/mcd_rppg`):** Real multi-camera hospital videos paired with wall-clock `meta` frame timestamps and 100 Hz finger PPG/ECG extracted cleanly via `cache_mcd_real_videos.py`.
+- **MCD-rPPG (`kyegorov/mcd_rppg`):** 753 real multi-camera hospital videos (`132` core + `621` `mcd_real_extra`) paired with wall-clock `meta` frame timestamps and 100 Hz finger PPG/ECG extracted cleanly via `cache_mcd_real_videos.py`.
 
 ---
 

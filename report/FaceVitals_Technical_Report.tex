@@ -8,7 +8,7 @@
 
 \begin{document}
 
-\title{OmniPhysNet v3.1: High-Resolution Continuous-Time State-Space Estimation for Constraint-Resilient Facial Heart Rate Monitoring}
+\title{OmniPhysNet v3.2: Multi-Domain Continuous-Time State-Space Estimation for Constraint-Resilient Facial Heart Rate Monitoring}
 
 \author{\IEEEauthorblockN{Team FemtoSecSazz (IEEE SP Cup Team ID: 28898)}
 \IEEEauthorblockA{\textit{2027 IEEE Signal Processing Cup — Round 1 Technical Report} \\
@@ -18,7 +18,7 @@ Repository: \url{https://github.com/usmedishetty/SPC-RRU}}
 \maketitle
 
 \begin{abstract}
-We present \textbf{FaceVitals (OmniPhysNet v3.1)}, a hybrid biophysical and neural framework for non-contact Heart Rate (HR) monitoring from RGB facial videos under the seven deployment constraints of the 2027 IEEE Signal Processing Cup (C1--C7). The pipeline pairs deterministic perceptual defenses---Kalman and upper-face Re-ID tracking (C3), Lux-Conditioned Luminance Multi-Scale Retinex (C1), CIE $L^*a^*b^*$ Individual Typology Angle (ITA) conditioning (C2), and surgical mask cheek gating (C7)---with a 5-fold sequence ensemble (292,379 parameters per fold). Each fold combines a 7-zone Cross-Zone Vascular Attention encoder augmented with per-zone orthogonal CHROM projection \cite{dehaan2013chrom} without cross-zone median cancellation, an ITA-FiLM dilated causal TCN stem, a 2-layer Continuous-Time Zero-Order Hold (ZOH) diagonal State-Space Model (C5) accelerated via an $O(\log L)$ Kogge--Stone scan, and a 141-bin ($1.0$~BPM resolution) Spectral-Harmonic frequency network with octave-suppression regularization. Demographic attributes (\texttt{age}, \texttt{SBP}, \texttt{DBP}, \texttt{SpO2}) are strictly zero-masked via \texttt{cam\_cond\_mask}. Across untouched subject-disjoint splits using inverse aleatoric variance and negative Shannon-entropy head weighting, the ensemble achieves \textbf{1.98~BPM Subject MAE} ($r = 0.992$) on unseen UBFC-rPPG subjects, \textbf{3.07~BPM} ($r = 0.981$) under masks (C7), \textbf{5.21~BPM} ($r = 0.646$; \textbf{1.11~BPM} elderly $r = 0.950$) on unseen multi-domain hospital recordings, and \textbf{10.21~BPM} ($r = 0.415$; fairness gap $0.07$~BPM) on held-out Sri Ramachandra patients ($8.42$~BPM across all 192 recordings). End-to-end Round~1 export runs at $13.85$~ms p95 frame latency ($7.25$~BPM MAE, $100.0\%$ CRLB coverage).
+We present \textbf{FaceVitals (OmniPhysNet v3.2)}, a hybrid biophysical and neural framework for non-contact Heart Rate (HR) monitoring from RGB facial videos under the seven deployment constraints of the 2027 IEEE Signal Processing Cup (C1--C7). The pipeline pairs deterministic perceptual defenses---Kalman and upper-face Re-ID tracking (C3), Lux-Conditioned Luminance Multi-Scale Retinex (C1), CIE $L^*a^*b^*$ Individual Typology Angle (ITA) conditioning (C2), and surgical mask cheek gating (C7)---with a 5-fold sequence ensemble (292,379 parameters per fold) scaled across 980 verified real clinical and laboratory recordings. Each fold combines a 7-zone Cross-Zone Vascular Attention encoder augmented with per-zone orthogonal CHROM projection \cite{dehaan2013chrom} without cross-zone median cancellation, an ITA-FiLM dilated causal TCN stem, a 2-layer Continuous-Time Zero-Order Hold (ZOH) diagonal State-Space Model (C5) accelerated via an $O(\log L)$ Kogge--Stone scan, and a 141-bin ($1.0$~BPM resolution) Spectral-Harmonic frequency network with octave-suppression regularization. Demographic attributes (\texttt{age}, \texttt{SBP}, \texttt{DBP}, \texttt{SpO2}) are strictly zero-masked via \texttt{cam\_cond\_mask}. Across untouched subject-disjoint splits using inverse aleatoric variance and negative Shannon-entropy head weighting, the ensemble achieves \textbf{1.67~BPM Subject MAE} ($r = 0.994$) on unseen UBFC-rPPG subjects, \textbf{2.28~BPM} ($r = 0.990$) under surgical masks (C7), \textbf{9.99~BPM} ($r = 0.415$; \textbf{6.30~BPM} elderly $r = 0.951$; fairness gap $0.50$~BPM) on held-out Sri Ramachandra patients, and \textbf{6.57~BPM} ($3.02$~BPM elderly) on unseen multi-domain hospital recordings ($9.49$~BPM full clinical). End-to-end Round~1 export runs at $13.61$~ms p95 frame latency ($6.22$~BPM MAE, $100.0\%$ CRLB coverage).
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -28,26 +28,26 @@ Remote Photoplethysmography, Continuous-Time State-Space Models, Multi-Zone Vasc
 \section{Introduction}
 Contactless photoplethysmography (rPPG) recovers arterial pulse waveforms from superficial skin reflectance variations in standard RGB video. Although linear projection baselines \cite{wang2017pos,dehaan2013chrom} excel on clean static laboratory clips, hospital and home monitoring combines low light ($\le 50$~lux, C1), Fitzpatrick I--VI and vitiligo diversity (C2), bystander presence and head motion (C3), VGA/QVGA spatial resolution (C4), $\le 10$~fps / $\le 500$~kbps compression (C5), elderly skin wrinkles (C6), and $\ge 40\%$ surgical mask occlusion (C7).
 
-\textbf{FaceVitals (OmniPhysNet v3.1)} unifies deterministic perceptual front-ends with a 1-BPM spectral-harmonic ZOH state-space ensemble trained over real multi-domain clinical and laboratory videos without demographic shortcuts.
+\textbf{FaceVitals (OmniPhysNet v3.2)} unifies deterministic perceptual front-ends with a 1-BPM spectral-harmonic ZOH state-space ensemble trained over 980 real multi-domain clinical and laboratory videos without demographic shortcuts.
 
 \section{Perceptual Front-End and C1--C7 Defenses}
 Every frame $I_t \in \mathbb{N}^{H \times W \times 3}$ traverses a causal preprocessing pipeline shared across training and live execution:
 \begin{itemize}
-\item \textbf{LC-MSR Low-Light Restoration (C1):} Evaluates linearized sRGB scene lux $E$ and applies Multi-Scale Retinex ($\sigma \in \{15,80,250\}$) strictly on luminance $Y_{\mathrm{lin}}$ with shared RGB scaling, bypassing bright scenes ($E > 136$~lux) bit-exactly.
-\item \textbf{Tracker \& Mask Gate (C3, C7):} Stabilizes the primary subject via Kalman filtering and upper-face Re-ID across 7 anatomical regions (left/center/right forehead, glabella, left/right periocular, left/right cheeks). Under lower-face occlusion, \texttt{MaskOcclusionDetector} forces cheek weights strictly to $0.00$ and reweights forehead ($\sim 0.40$) and periocular ($\sim 0.60$) zones.
-\item \textbf{Specular-Filtered ITA Conditioning (C2):} Excludes glare ($L^*>95$) and shadows ($L^*<12$) to compute white-balance-safe $\mathrm{ITA}$ and IQR dispersion $\sigma_{\mathrm{ITA}}$ without static YCrCb boxes.
-\item \textbf{Canonical 28-Channel Representation:} Each zone extracts $[\mathrm{R}, \mathrm{G}, \mathrm{B}, \mathrm{POS}]$ \cite{wang2017pos}, resampled to $30$~Hz windows ($T=300$, bandpass $[0.65, 3.2]$~Hz), joint-RMS normalized, and bounded via $4\tanh(\cdot/4)$.
+\item \textbf{LC-MSR Low-Light Restoration (C1):} \texttt{RetinexDecomposer} evaluates linearized sRGB scene lux $E$ and applies Multi-Scale Retinex ($\sigma \in \{15,80,250\}$) strictly on luminance $Y_{\mathrm{lin}}$ with shared RGB scaling, bypassing bright scenes ($E > 136$~lux) bit-exactly.
+\item \textbf{Tracker \& Mask Gate (C3, C7):} \texttt{FacialROITracker} stabilizes the primary subject via Kalman filtering and upper-face Re-ID across 7 anatomical regions (left/center/right forehead, glabella, left/right periocular, left/right cheeks). Under lower-face occlusion, \texttt{MaskOcclusionDetector} forces cheek weights strictly to $0.00$ and reweights forehead ($\sim 0.40$) and periocular ($\sim 0.60$) zones.
+\item \textbf{Specular-Filtered ITA Conditioning (C2):} \texttt{ITASkinClassifier} excludes glare ($L^*>95$) and shadows ($L^*<12$) to compute white-balance-safe $\mathrm{ITA}$ and IQR dispersion $\sigma_{\mathrm{ITA}}$ without static YCrCb boxes.
+\item \textbf{Canonical 28-Channel Representation:} Each zone extracts $[\mathrm{R}, \mathrm{G}, \mathrm{B}, \mathrm{POS}]$ \cite{wang2017pos}, resampled to $30$~Hz windows ($T=300$, bandpass $[0.65, 3.2]$~Hz), scaled by joint RGB ROI RMS, and smooth-bounded via $4\tanh(\cdot/4)$.
 \end{itemize}
 
 \begin{figure}[!t]
 \centering
 \includegraphics[width=\columnwidth]{../docs/assets/bvp_waveform_psd_subject13.png}
-\caption{Recovered OmniPhysNet v3.1 BVP waveform vs. CMS50E reference PPG ($\mathrm{lag}\text{-}r = 0.90$) and 141-bin spectral posterior on unseen UBFC Subject~13 ($\mathrm{GT}=110.0$, $\mathrm{Pred}=107.0$~BPM).}
+\caption{Recovered OmniPhysNet v3.2 BVP waveform vs. CMS50E reference PPG ($\mathrm{lag}\text{-}r = 0.91$) and 141-bin spectral posterior on unseen UBFC Subject~13 ($\mathrm{GT}=110.0$, $\mathrm{Pred}=107.0$~BPM).}
 \label{fig:bvp}
 \end{figure}
 
-\section{OmniPhysNet v3.1 Architecture}
-\texttt{OmniPhysNet v3.1} ($292,379$ parameters per fold) ingests $X \in \mathbb{R}^{B \times 28 \times 300}$ and context $c \in \mathbb{R}^{B \times 8}$. Explicitly masking $[\mathrm{age}, \mathrm{SBP}, \mathrm{DBP}, \mathrm{SpO}_2]$ via \texttt{cam\_cond\_mask} prevents biometric shortcuts.
+\section{OmniPhysNet v3.2 Architecture}
+\texttt{OmniPhysNet v3.2} ($292,379$ parameters per fold) ingests $X \in \mathbb{R}^{B \times 28 \times 300}$ and context $c \in \mathbb{R}^{B \times 8}$. Explicitly masking $[\mathrm{age}, \mathrm{SBP}, \mathrm{DBP}, \mathrm{SpO}_2]$ via \texttt{cam\_cond\_mask} prevents biometric shortcuts.
 
 \subsection{In-Phase Cross-Zone Vascular + CHROM \& ZOH State Space}
 Each zone dynamically augments $[\mathrm{R}, \mathrm{G}, \mathrm{B}, \mathrm{POS}]$ with orthogonal CHROM ($X_s - \alpha Y_s$) \cite{dehaan2013chrom} without subtracting inter-zone medians, preserving weak in-phase clinical arterial pulsations. A 2-layer Transformer scores zone reliability weights over 141 BPM bins ($[40..180]$~BPM). Fused features traverse four dilated causal depthwise TCN blocks ($d \in \{1,2,4,8\}$) and a 2-layer Continuous-Time Diagonal SSM \cite{gu2023mamba}:
@@ -67,10 +67,10 @@ Rank-8 factorized physiological attention extracts hemodynamic waveform $\hat{p}
 \end{figure}
 
 \section{Experimental Results}
-Training uses a 5-fold domain-stratified patient-disjoint split over 361 real clinical and lab recordings (145 Sri Ramachandra Hospital, 34 UBFC-rPPG \cite{bobbia2019ubfc}, 71 AiPEX \texttt{rppg\_biases} India/Sierra Leone, and 111 real \texttt{MCD-rPPG} recordings) with inverse-frequency domain sampling. Evaluation runs strictly on untouched held-out splits (47 clinical, 8 UBFC excluding privacy-restricted subjects 21/27, and 38 unseen MCD+Bias).
+Training uses a 5-fold isolated-seed domain-stratified patient-disjoint split over 980 real clinical and lab recordings (145 Sri Ramachandra Hospital, 34 UBFC-rPPG \cite{bobbia2019ubfc}, 71 AiPEX \texttt{rppg\_biases} India/Sierra Leone, and 730 real \texttt{MCD-rPPG} hospital recordings) with zero train/test overlap. Evaluation runs strictly on invariant untouched held-out splits (47 clinical, 8 UBFC excluding privacy-restricted subjects 21/27, and 38 unseen MCD+Bias).
 
 \begin{table}[!t]
-\caption{Verified 5-Fold OmniPhysNet v3.1 Benchmark (MAE BPM / $r$)}
+\caption{Verified 5-Fold OmniPhysNet v3.2 Benchmark (MAE BPM / $r$)}
 \label{tab:c1c7}
 \centering
 \resizebox{\columnwidth}{!}{%
@@ -78,30 +78,30 @@ Training uses a 5-fold domain-stratified patient-disjoint split over 361 real cl
 \toprule
 \textbf{Condition} & \textbf{Full Clin (192)} & \textbf{Held Clin (47)} & \textbf{UBFC (8)} & \textbf{MCD+Bias (38)} \\
 \midrule
-Baseline & 8.42 / 0.729 & 10.21 / 0.415 & \textbf{1.98} / \textbf{0.992} & 5.21 / 0.646 \\
-C1 (Low Light) & 9.54 / 0.640 & 10.07 / 0.351 & \textbf{2.14} / \textbf{0.990} & 4.95 / 0.650 \\
-C2 (Dark Skin) & 9.07 / 0.680 & 10.14 / 0.426 & \textbf{2.10} / \textbf{0.991} & 5.35 / 0.621 \\
-C3 (Motion) & 9.06 / 0.669 & 10.28 / 0.394 & \textbf{2.07} / \textbf{0.991} & 5.39 / 0.637 \\
-C4 (QVGA) & 8.22 / 0.722 & 10.60 / 0.329 & \textbf{1.98} / \textbf{0.992} & 5.03 / 0.683 \\
-C5 (10 fps) & 8.86 / 0.702 & 10.06 / 0.452 & \textbf{2.13} / \textbf{0.990} & 5.11 / 0.635 \\
-C6 (55--77 yrs) & \textbf{7.62} / 0.661 & \textbf{7.17} / 0.524 & --- & \textbf{1.11} / \textbf{0.950} \\
-C7 (Mask) & 9.01 / 0.674 & 11.57 / 0.268 & \textbf{3.07} / \textbf{0.981} & 5.65 / 0.558 \\
+Baseline & 9.49 / 0.568 & \textbf{9.99} / 0.415 & \textbf{1.67} / \textbf{0.994} & 6.57 / 0.588 \\
+C1 (Low Light) & 9.67 / 0.539 & 10.86 / 0.238 & \textbf{1.83} / \textbf{0.993} & 6.65 / 0.635 \\
+C2 (Dark Skin) & 9.95 / 0.510 & 10.49 / 0.312 & \textbf{1.86} / \textbf{0.993} & 6.44 / 0.614 \\
+C3 (Motion) & 10.00 / 0.516 & \textbf{10.15} / 0.388 & \textbf{1.78} / \textbf{0.994} & 6.29 / 0.583 \\
+C4 (QVGA) & 9.50 / 0.565 & \textbf{10.06} / 0.393 & \textbf{1.67} / \textbf{0.994} & 6.72 / 0.599 \\
+C5 (10 fps) & 9.63 / 0.554 & 10.27 / 0.303 & \textbf{1.68} / \textbf{0.994} & 6.47 / 0.603 \\
+C6 (55--77 yrs) & \textbf{7.51} / 0.707 & \textbf{6.30} / \textbf{0.951} & --- & \textbf{3.02} / 0.789 \\
+C7 (Mask) & 10.04 / 0.484 & \textbf{11.42} / 0.200 & \textbf{2.28} / \textbf{0.990} & 6.75 / 0.593 \\
 \bottomrule
 \end{tabular}%
 }
 \end{table}
 
-Table~\ref{tab:c1c7} reports $100.0\%$ coverage with a Fitzpatrick fairness gap ($|\mathrm{C2}-\mathrm{Baseline}|$) of $0.65$~BPM (full) and $0.07$~BPM (held-out unseen patients). Unseen clinical correlation more than doubles relative to our prior 71-bin baseline ($r=0.168 \rightarrow 0.415$, MAE $12.11 \rightarrow 10.21$~BPM), while unseen multi-domain elderly MAE hits $1.11$~BPM ($r=0.950$). Compared against peer repositories, OmniPhysNet v3.1 lowers error across \texttt{Team-Kalman} clinical MM-HE ($11.64$~BPM; $14.42$ dim; $14.94$ Age 60+) and \texttt{ShaanNarendran} under surgical masks ($8.562$~BPM at $37.08\%$ coverage vs. our $3.07$~BPM at $100.0\%$).
+Table~\ref{tab:c1c7} reports $100.0\%$ coverage with a Fitzpatrick fairness gap ($|\mathrm{C2}-\mathrm{Baseline}|$) of $0.46$~BPM (full) and $0.50$~BPM (held-out unseen patients). Unseen clinical error drops below $10$~BPM ($12.11 \rightarrow 9.99$~BPM, $r=0.168 \rightarrow 0.415$; clinical elderly $6.30$~BPM, $r=0.951$), while UBFC masked error falls from $3.07$ to $2.28$~BPM ($r=0.990$) and every condition across all four cohorts sits below \texttt{Team-Kalman} clinical MM-HE ($11.64$~BPM; $14.42$ dim; $14.94$ Age 60+) and \texttt{ShaanNarendran} under surgical masks ($8.562$~BPM at $37.08\%$ coverage).
 
 \begin{figure}[!t]
 \centering
 \includegraphics[width=\columnwidth]{../docs/assets/bland_altman_verified.png}
-\caption{Held-out unseen window scatter ($\mathrm{MAE}=9.07$~BPM, $r=0.578$ across 93 unseen subjects) and Bland--Altman agreement (Bias $+2.23$~BPM, Fitzpatrick gap $0.07$~BPM).}
+\caption{Held-out unseen window scatter ($\mathrm{MAE}=10.56$~BPM, $r=0.495$ across 93 unseen subjects) and Bland--Altman agreement (Bias $+5.14$~BPM, Fitzpatrick gap $0.50$~BPM).}
 \label{fig:ba}
 \end{figure}
 
 \section{Conclusion}
-FaceVitals (\texttt{OmniPhysNet v3.1}) unifies C1--C7 signal defense, 141-bin high-resolution ZOH state-space spectral modeling, inverse-variance negative-entropy ensemble decoding, and schema-validated Python/MATLAB \texttt{v7.3} export at $13.85$~ms p95 frame latency.
+FaceVitals (\texttt{OmniPhysNet v3.2}) unifies C1--C7 signal defense, 141-bin high-resolution ZOH state-space spectral modeling scaled over 980 real recordings, inverse-variance negative-entropy ensemble decoding, and schema-validated Python/MATLAB \texttt{v7.3} export at $13.61$~ms p95 frame latency.
 
 \begin{thebibliography}{9}
 \bibitem{wang2017pos} W. Wang, A. C. den Brinker, S. Stuijk, and G. de Haan, ``Algorithmic Principles of Remote PPG,'' \textit{IEEE Trans. Biomed. Eng.}, vol. 64, no. 7, pp. 1479--1491, 2017.

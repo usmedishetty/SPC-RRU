@@ -166,9 +166,11 @@ def run_c1_c7_benchmark(ckpt_path: Optional[str] = None):
         ckpt_dir / "omniphys_clinical_best.pt",
         ckpt_dir / "omniphys_best.pt",
     ]
+    v32_folds = sorted(ckpt_dir.glob("omniphys_v32_fold*.pt"))
     v3_folds = sorted(ckpt_dir.glob("omniphys_v3_fold*.pt"))
     v2_folds = sorted(ckpt_dir.glob("omniphys_v2_fold*.pt"))
-    fold_ckpts = v3_folds if v3_folds else v2_folds
+    fold_ckpts = v32_folds if v32_folds else (v3_folds if v3_folds else v2_folds)
+    ver_label = "v3.2" if v32_folds else ("v3.1" if v3_folds else "v2.1")
     if ckpt_path is not None and Path(ckpt_path).exists():
         eval_ckpts = [Path(ckpt_path)]
     elif fold_ckpts:
@@ -242,7 +244,7 @@ def run_c1_c7_benchmark(ckpt_path: Optional[str] = None):
 
     md_lines = [
         "# Official IEEE SP Cup 2027 Phase 1 Benchmark Results",
-        "**Model Evaluated:** OmniPhysNet v3.1 (141-Bin 1-BPM Spectral-Harmonic + CHROM + ZOH SSM)",
+        f"**Model Evaluated:** OmniPhysNet {ver_label} (141-Bin 1-BPM Spectral-Harmonic + CHROM + ZOH SSM)",
         f"**Checkpoint(s):** `{ckpt_label}`",
         f"**Evaluation Cohort:** Sri Ramachandra Clinical ({len(all_org_files)} total; {len(val_org_files)} unseen patient-disjoint val) + {len(val_ubfc_files)} unseen UBFC-rPPG subjects",
         f"**Timestamp:** {time.strftime('%Y-%m-%d %H:%M:%S')}",
