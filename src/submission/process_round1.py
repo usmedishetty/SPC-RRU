@@ -138,7 +138,7 @@ def run_round1_pipeline(
     subject_age: int = 25,
     subject_id: str = "001",
 ) -> Dict[str, Any]:
-    """Execute end-to-end FaceVitals-SPC v2.1 Round 1 pipeline on raw facial video."""
+    """Execute end-to-end FaceVitals-SPC v3.1 Round 1 pipeline on raw facial video."""
     os.makedirs(output_dir, exist_ok=True)
     cap = cv2.VideoCapture(video_path)
     if not cap.isOpened():
@@ -151,7 +151,7 @@ def run_round1_pipeline(
     width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
 
-    print(f"[FACEVITALS v2.1 START] Video: {video_path} | {width}x{height} @ {fps:.1f} fps | {total_frames} frames")
+    print(f"[FACEVITALS v3.1 START] Video: {video_path} | {width}x{height} @ {fps:.1f} fps | {total_frames} frames")
 
     retinex = RetinexDecomposer(scales=[15, 80, 250], lux_threshold=50.0)
     tracker = FacialROITracker(detect_interval=max(1, int(round(fps / 5.0))))
@@ -290,28 +290,11 @@ def run_round1_pipeline(
         bx = torch.from_numpy(np.stack(bx_list)).to(device)
         bc = torch.from_numpy(np.repeat(cond_vec[None, :], len(starts_30), axis=0)).to(device)
 
-        with torch.no_grad():
-            probs_sum, reg_sum, unc_sum, wave_sum = None, None, None, None
-            for m in models:
-                o = m(bx, cond=bc)
-                hr_d = o["hr"]
-                p_s = torch.softmax(hr_d["spec_logits"].float(), dim=-1)
-                p_b = torch.softmax(hr_d["bin_logits"].float(), dim=-1)
-                p_w = torch.softmax(hr_d["wave_logits"].float(), dim=-1)
-                cw = torch.stack([hr_d["spec_conf"], hr_d["bin_conf"], hr_d["wave_conf"]], dim=-1).clamp(min=1e-3)
-                hw = torch.softmax(m.head_fusion_logits.unsqueeze(0) + torch.log(cw), dim=-1)
-                p_mix = hw[:, 0:1] * p_s + hw[:, 1:2] * p_b + hw[:, 2:3] * p_w
-                probs_sum = p_mix if probs_sum is None else (probs_sum + p_mix)
-                reg_sum = hr_d["pred"] if reg_sum is None else (reg_sum + hr_d["pred"])
-                unc_sum = hr_d["unc"] if unc_sum is None else (unc_sum + hr_d["unc"])
-                w_norm = (o["waveform"] - o["waveform"].mean(dim=-1, keepdim=True)) / (o["waveform"].std(dim=-1, keepdim=True) + 1e-6)
-                wave_sum = w_norm if wave_sum is None else (wave_sum + w_norm)
-
-            ens_prob, ens_conf = models[0]._decode_probs(probs_sum / float(len(models)))
-            deep_hrs = (0.85 * ens_prob + 0.15 * (reg_sum / float(len(models)))).cpu().numpy()
-            deep_confs = ens_conf.cpu().numpy()
-            deep_stds = (unc_sum / float(len(models))).cpu().numpy()
-            wave_chunks = (wave_sum / float(len(models))).cpu().numpy()
+        ens = OmniPhysNet.predict_ensemble_batch(models, bx, bc)
+        deep_hrs = ens["hr"].cpu().numpy()
+        deep_confs = ens["mix_conf"].cpu().numpy()
+        deep_stds = ens["unc"].cpu().numpy()
+        wave_chunks = ens["waveform"].cpu().numpy()
 
         for s, wc in zip(starts_30, wave_chunks):
             valid_len = min(n30 - s, CANONICAL_WINDOW)

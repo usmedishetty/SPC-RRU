@@ -214,22 +214,8 @@ def build_direct_roi_frames(models: List[OmniPhysNet], device: torch.device) -> 
 
         bx = torch.from_numpy(entry["c28_full"][:, win_start:win_end][None]).to(device)
         bc = torch.from_numpy(entry["cond"][None]).to(device)
-        with torch.no_grad():
-            p_sum, r_sum, w_sum, sp_sum = None, None, None, None
-            for m in models:
-                o = m(bx, bc)
-                hr_d = o["hr"]
-                p_mix = torch.softmax(hr_d["spec_logits"].float(), -1)
-                w_logits_p = torch.softmax(hr_d["wave_logits"].float(), -1)
-                p_comb = 0.55 * p_mix + 0.45 * w_logits_p
-                p_sum = p_comb if p_sum is None else p_sum + p_comb
-                r_sum = hr_d["pred"] if r_sum is None else r_sum + hr_d["pred"]
-                w_n = (o["waveform"] - o["waveform"].mean(-1, keepdim=True)) / (o["waveform"].std(-1, keepdim=True) + 1e-6)
-                w_sum = w_n if w_sum is None else w_sum + w_n
-                sp_sum = p_mix if sp_sum is None else sp_sum + p_mix
-            p_ens = p_sum / len(models)
-            prob_hr, _ = models[0]._decode_probs(p_ens)
-            pred_hr = float((0.85 * prob_hr + 0.15 * (r_sum / len(models))).item())
+        ens = OmniPhysNet.predict_ensemble_batch(models, bx, bc)
+        pred_hr = float(ens["hr"][0].item())
 
         hud_top = f"{sid.upper()} | {fitz} ITA:{ita_deg:+.1f}deg"
         hud_bot = f"GT:{win_gt_hr:.1f} BPM | PRED:{pred_hr:.1f} BPM"
@@ -239,13 +225,15 @@ def build_direct_roi_frames(models: List[OmniPhysNet], device: torch.device) -> 
         print(f"Saved direct OpenCV ROI capture: {out_path} ({hud_top} | {hud_bot})")
 
         if idx == 0:
-            wave_pred = (w_sum / len(models))[0].cpu().numpy()[:300]
+            wave_pred = ens["waveform"][0].cpu().numpy()[:300]
             w_r = bandpass_zero_phase(ppg_raw[win_start : win_start + 300])
             wave_ref = (w_r - np.mean(w_r)) / (np.std(w_r) + 1e-6)
             if np.corrcoef(wave_pred, wave_ref)[0, 1] < 0:
                 wave_pred = -wave_pred
+            with torch.no_grad():
+                sp_sum = sum(torch.softmax(m(bx, bc)["hr"]["wave_logits"].float(), -1) for m in models) / float(len(models))
             psd_bpm = models[0].bin_centres.cpu().numpy()
-            psd_prob = (sp_sum / len(models))[0].cpu().numpy()
+            psd_prob = sp_sum[0].cpu().numpy()
             wave_gt_hr = win_gt_hr
             wave_pred_hr = pred_hr
 
@@ -289,10 +277,10 @@ def build_direct_roi_frames(models: List[OmniPhysNet], device: torch.device) -> 
         <text x="16" y="132" font-size="11.5" text-anchor="middle" transform="rotate(-90 16,132)" fill="#111827">Normalized BVP (a.u.)</text>
         <rect x="392" y="38" width="198" height="36" fill="#ffffff" fill-opacity="0.9" stroke="#d1d5db"/>
         <line x1="400" y1="50" x2="424" y2="50" stroke="#9ca3af" stroke-width="2"/><text x="430" y="54" font-size="10.5" fill="#111827">CMS50E Finger PPG</text>
-        <line x1="400" y1="66" x2="424" y2="66" stroke="#1f77b4" stroke-width="2.2"/><text x="430" y="70" font-size="10.5" fill="#111827">OmniPhysNet v2.1 BVP</text>
+        <line x1="400" y1="66" x2="424" y2="66" stroke="#1f77b4" stroke-width="2.2"/><text x="430" y="70" font-size="10.5" fill="#111827">OmniPhysNet {'v3.1' if models[0].hr_n_bins > 100 else 'v2.1'} BVP</text>
       </svg>
       <svg width="625" height="280" viewBox="0 0 625 280">
-        <text x="328" y="18" font-size="13" font-weight="600" text-anchor="middle" fill="#111827">71-Bin Spectral Distribution (GT={wave_gt_hr:.1f} BPM, Pred={wave_pred_hr:.1f} BPM)</text>
+        <text x="328" y="18" font-size="13" font-weight="600" text-anchor="middle" fill="#111827">{models[0].hr_n_bins}-Bin Spectral Distribution (GT={wave_gt_hr:.1f} BPM, Pred={wave_pred_hr:.1f} BPM)</text>
         {b_ticks}
         <rect x="58" y="32" width="540" height="200" fill="none" stroke="#374151" stroke-width="1.2"/>
         <line x1="{gt_x:.1f}" y1="32" x2="{gt_x:.1f}" y2="232" stroke="#2ca02c" stroke-width="1.8" stroke-dasharray="5,4"/>
@@ -388,6 +376,8 @@ def build_benchmark_and_ba_figures(models: List[OmniPhysNet], device: torch.devi
     full_c = bdata.get("full_cohort", {})
     held_c = bdata.get("heldout_disjoint", {})
     ubfc_c = bdata.get("heldout_ubfc", {})
+    multi_c = bdata.get("heldout_multidomain", {})
+    ver_tag = "v3.1" if models[0].hr_n_bins > 100 else "v2.1"
 
     conds = ["Baseline", "C1", "C2", "C3", "C4", "C5", "C6", "C7"]
     bars_svg = []
@@ -395,25 +385,33 @@ def build_benchmark_and_ba_figures(models: List[OmniPhysNet], device: torch.devi
         max((full_c.get(c, {}).get("mae_bpm", 0) for c in conds), default=15.0),
         max((held_c.get(c, {}).get("mae_bpm", 0) for c in conds), default=15.0),
         14.0,
-    ) * 1.26
+    ) * 1.28
     for idx, cid in enumerate(conds):
-        gx = 70 + idx * 72
+        gx = 68 + idx * 73
         mf = full_c.get(cid, {}).get("mae_bpm", 0.0)
         mh = held_c.get(cid, {}).get("mae_bpm", 0.0)
         mu = ubfc_c.get(cid, {}).get("mae_bpm", 0.0) if cid in ubfc_c else None
+        mm = multi_c.get(cid, {}).get("mae_bpm", 0.0) if cid in multi_c else None
         hf = (mf / max_y) * 205.0
         hh = (mh / max_y) * 205.0
         bars_svg.append(
-            f'<rect x="{gx}" y="{235-hf:.1f}" width="18" height="{hf:.1f}" fill="#1f77b4"/>'
-            f'<text x="{gx+9}" y="{231-hf:.1f}" font-size="9.5" text-anchor="middle" fill="#1f77b4">{mf:.1f}</text>'
-            f'<rect x="{gx+19}" y="{235-hh:.1f}" width="18" height="{hh:.1f}" fill="#2ca02c"/>'
-            f'<text x="{gx+28}" y="{231-hh:.1f}" font-size="9.5" text-anchor="middle" fill="#2ca02c">{mh:.1f}</text>'
+            f'<rect x="{gx}" y="{235-hf:.1f}" width="13" height="{hf:.1f}" fill="#1f77b4"/>'
+            f'<text x="{gx+6.5}" y="{231-hf:.1f}" font-size="8.2" text-anchor="middle" fill="#1f77b4">{mf:.1f}</text>'
+            f'<rect x="{gx+14}" y="{235-hh:.1f}" width="13" height="{hh:.1f}" fill="#2ca02c"/>'
+            f'<text x="{gx+20.5}" y="{231-hh:.1f}" font-size="8.2" text-anchor="middle" fill="#2ca02c">{mh:.1f}</text>'
         )
         if mu is not None:
             hu = (mu / max_y) * 205.0
             bars_svg.append(
-                f'<rect x="{gx+38}" y="{235-hu:.1f}" width="16" height="{hu:.1f}" fill="#ff7f0e"/>'
-                f'<text x="{gx+46}" y="{231-hu:.1f}" font-size="9" text-anchor="middle" fill="#b45309">{mu:.1f}</text>'
+                f'<rect x="{gx+28}" y="{235-hu:.1f}" width="13" height="{hu:.1f}" fill="#ff7f0e"/>'
+                f'<text x="{gx+34.5}" y="{231-hu:.1f}" font-size="8.2" text-anchor="middle" fill="#b45309">{mu:.1f}</text>'
+            )
+        if mm is not None:
+            hm = (mm / max_y) * 205.0
+            xo = gx + (42 if mu is not None else 28)
+            bars_svg.append(
+                f'<rect x="{xo}" y="{235-hm:.1f}" width="13" height="{hm:.1f}" fill="#7c3aed"/>'
+                f'<text x="{xo+6.5}" y="{231-hm:.1f}" font-size="8.2" text-anchor="middle" fill="#6d28d9">{mm:.1f}</text>'
             )
         bars_svg.append(f'<text x="{gx+26}" y="252" font-size="11" text-anchor="middle" fill="#111827">{cid}</text>')
 
@@ -429,41 +427,33 @@ def build_benchmark_and_ba_figures(models: List[OmniPhysNet], device: torch.devi
     body {{ margin:0; padding:10px; background:#ffffff; font-family:"DejaVu Sans",Arial,sans-serif; color:#111827; overflow:hidden; }}
     </style></head><body>
       <svg width="690" height="290" viewBox="0 0 690 290" style="width:100%;height:auto">
-        <text x="360" y="18" font-size="13.5" font-weight="600" text-anchor="middle" fill="#111827">OmniPhysNet v2.1 Subject MAE Across C1-C7 Protocols vs. Clinical Benchmark</text>
+        <text x="360" y="18" font-size="13.5" font-weight="600" text-anchor="middle" fill="#111827">OmniPhysNet {ver_tag} Subject MAE Across C1-C7 Protocols vs. Clinical Benchmark</text>
         {y_grid}
         <rect x="60" y="30" width="600" height="205" fill="none" stroke="#374151" stroke-width="1.2"/>
         <line x1="60" y1="{tk_y:.1f}" x2="660" y2="{tk_y:.1f}" stroke="#d62728" stroke-width="1.5" stroke-dasharray="5,4"/>
         {''.join(bars_svg)}
         <text x="360" y="276" font-size="11.5" text-anchor="middle" fill="#111827">IEEE SPC Evaluation Condition</text>
         <text x="18" y="132" font-size="11.5" text-anchor="middle" transform="rotate(-90 18,132)" fill="#111827">Subject-Level MAE (BPM)</text>
-        <rect x="70" y="34" width="582" height="22" fill="#ffffff" fill-opacity="0.95" stroke="#d1d5db"/>
-        <rect x="78" y="40" width="12" height="10" fill="#1f77b4"/><text x="95" y="49" font-size="10.5" fill="#111827">Full Clinical (192)</text>
-        <rect x="200" y="40" width="12" height="10" fill="#2ca02c"/><text x="217" y="49" font-size="10.5" fill="#111827">Held-Out Clinical</text>
-        <rect x="322" y="40" width="12" height="10" fill="#ff7f0e"/><text x="339" y="49" font-size="10.5" fill="#111827">Held-Out UBFC</text>
-        <line x1="432" y1="45" x2="452" y2="45" stroke="#d62728" stroke-width="1.8" stroke-dasharray="4,3"/><text x="458" y="49" font-size="10.5" fill="#d62728" font-weight="600">Team-Kalman MM-HE (11.64 BPM)</text>
+        <rect x="64" y="34" width="592" height="22" fill="#ffffff" fill-opacity="0.95" stroke="#d1d5db"/>
+        <rect x="70" y="40" width="10" height="10" fill="#1f77b4"/><text x="84" y="49" font-size="9.5" fill="#111827">Full Clin (192)</text>
+        <rect x="164" y="40" width="10" height="10" fill="#2ca02c"/><text x="178" y="49" font-size="9.5" fill="#111827">Held-Out Clin (47)</text>
+        <rect x="280" y="40" width="10" height="10" fill="#ff7f0e"/><text x="294" y="49" font-size="9.5" fill="#111827">UBFC (8)</text>
+        <rect x="352" y="40" width="10" height="10" fill="#7c3aed"/><text x="366" y="49" font-size="9.5" fill="#111827">MCD+Bias (38)</text>
+        <line x1="452" y1="45" x2="470" y2="45" stroke="#d62728" stroke-width="1.8" stroke-dasharray="4,3"/><text x="475" y="49" font-size="9.5" fill="#d62728" font-weight="600">Team-Kalman MM-HE (11.64)</text>
       </svg>
     </body></html>"""
     _render_svg_plot_to_png(html_bench, ASSETS_DIR / "benchmark_c1_c7_mae.png", width=1360, height=580)
 
     # Scatter & Bland-Altman directly on unseen val windows
-    _, val_all = collect_quality_real_recordings(include_ubfc=True)
+    _, val_all = collect_quality_real_recordings(include_ubfc=True, include_mcd=True, include_biases=True)
     ds = ClinicalNPZDataset(val_all, window_size=CANONICAL_WINDOW, stride=150, augment=False)
     dl = DataLoader(ds, batch_size=128, shuffle=False)
     gts, preds = [], []
     with torch.no_grad():
         for b in dl:
             bx, bc = b["c28"].to(device), b["cond"].to(device)
-            p_sum, r_sum = None, None
-            for m in models:
-                o = m(bx, bc)
-                hd = o["hr"]
-                cw = torch.stack([hd["spec_conf"], hd["bin_conf"], hd["wave_conf"]], -1).clamp(min=1e-3)
-                hw = torch.softmax(m.head_fusion_logits.unsqueeze(0) + torch.log(cw), -1)
-                pm = hw[:, 0:1]*torch.softmax(hd["spec_logits"].float(),-1) + hw[:, 1:2]*torch.softmax(hd["bin_logits"].float(),-1) + hw[:, 2:3]*torch.softmax(hd["wave_logits"].float(),-1)
-                p_sum = pm if p_sum is None else p_sum + pm
-                r_sum = hd["pred"] if r_sum is None else r_sum + hd["pred"]
-            ep, _ = models[0]._decode_probs(p_sum / len(models))
-            preds.append((0.85 * ep + 0.15 * (r_sum / len(models))).cpu().numpy())
+            ens = OmniPhysNet.predict_ensemble_batch(models, bx, bc)
+            preds.append(ens["hr"].cpu().numpy())
             gts.append(b["gt_hr"].numpy())
     gt = np.concatenate(gts)
     pr = np.concatenate(preds)

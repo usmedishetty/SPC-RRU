@@ -39,6 +39,7 @@
 - [x] **M2.11** Executed accelerated clinical fine-tuning of OmniPhysNet (`scripts/train_clinical_omniphys.py`) on the 192-patient cohort using in-memory tensor caching and GPU continuous-time state-space ODEs (`models/checkpoints/omniphys_clinical_best.pt`, Best Val MAE: **11.94 BPM**).
 - [x] **M2.12** Completed official IEEE SPC 2027 Phase 1 C1–C7 constraint evaluation (`scripts/evaluate_c1_c7_official.py`) across all 192 clinical recordings; validated **0.04 BPM** Fitzpatrick demographic fairness gap and **100.0% coverage** under severe C7 surgical mask occlusion.
 - [x] **M2.13** Built and validated official competition submission package (`scripts/generate_submission_artifacts.py`); verified MATLAB v7.3 HDF5 schema (`Round1_Baseline_None.mat`), companion CSVs, and Eulerian Video Magnification video (`evm_pulse_amplified_demo.mp4`). 10/10 automated tests pass.
+- [x] **M2.14** Deployed **OmniPhysNet v3.1** (5-fold domain-stratified CV, `141` `1.0 BPM` bins, `8192`-pt FFT PSD, per-zone CHROM without cross-zone median subtraction, octave-suppression penalty, and inverse-variance + negative-entropy ensemble decoding) trained over 361 verified multi-domain real recordings (`Sri Ramachandra` + `UBFC` + `rppg_biases` + real `MCD-rPPG`); achieved **`1.98 BPM`** UBFC (`r=0.992`), **`10.21 BPM` (`r=0.415`, fairness gap `0.07 BPM`)** unseen clinical, **`5.21 BPM` (`1.11 BPM` elderly `r=0.950`)** multi-domain unseen, and **`7.25 BPM`** end-to-end Subject 13 `.mat` package (`13/13` pytest PASS).
 
 
 ---

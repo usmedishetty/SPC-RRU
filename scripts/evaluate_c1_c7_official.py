@@ -88,39 +88,15 @@ def _evaluate_subset(
             for i in range(0, len(batch_x), 128):
                 bx = torch.from_numpy(np.stack(batch_x[i : i + 128])).to(device)
                 bc = torch.from_numpy(np.stack(batch_c[i : i + 128])).to(device)
+                ens = OmniPhysNet.predict_ensemble_batch(models, bx, bc)
+                preds = ens["hr"].detach().cpu().numpy()
+                uncs = ens["unc"].detach().cpu().numpy()
+                confs = ens["conf"].detach().cpu().numpy()
 
-                if len(models) == 1:
-                    out = models[0](bx, cond=bc)
-                    preds = out["hr"]["fused"].detach().cpu().numpy()
-                    uncs = out["hr"]["unc"].detach().cpu().numpy()
-                    mix_confs = out["hr"].get("mix_conf", out["hr"]["bin_conf"]).detach().cpu().numpy()
-                else:
-                    probs_sum = None
-                    pred_reg_sum = None
-                    unc_sum = None
-                    for m in models:
-                        o = m(bx, cond=bc)
-                        hr_d = o["hr"]
-                        p_s = torch.softmax(hr_d["spec_logits"].float(), dim=-1)
-                        p_b = torch.softmax(hr_d["bin_logits"].float(), dim=-1)
-                        p_w = torch.softmax(hr_d["wave_logits"].float(), dim=-1)
-                        cw = torch.stack([hr_d["spec_conf"], hr_d["bin_conf"], hr_d["wave_conf"]], dim=-1).clamp(min=1e-3)
-                        hw = torch.softmax(m.head_fusion_logits.unsqueeze(0) + torch.log(cw), dim=-1)
-                        p_mix = hw[:, 0:1] * p_s + hw[:, 1:2] * p_b + hw[:, 2:3] * p_w
-                        probs_sum = p_mix if probs_sum is None else (probs_sum + p_mix)
-                        pred_reg_sum = hr_d["pred"] if pred_reg_sum is None else (pred_reg_sum + hr_d["pred"])
-                        unc_sum = hr_d["unc"] if unc_sum is None else (unc_sum + hr_d["unc"])
-                    p_ens = probs_sum / float(len(models))
-                    ens_prob_hr, ens_conf = models[0]._decode_probs(p_ens)
-                    preds = (0.85 * ens_prob_hr + 0.15 * (pred_reg_sum / float(len(models)))).detach().cpu().numpy()
-                    uncs = (unc_sum / float(len(models))).detach().cpu().numpy()
-                    mix_confs = ens_conf.detach().cpu().numpy()
-
-                for j, (pred_v, unc_v, mconf) in enumerate(zip(preds, uncs, mix_confs)):
+                for j, (pred_v, unc_v, conf) in enumerate(zip(preds, uncs, confs)):
                     r_idx = batch_meta[i + j]
-                    conf = float(np.clip(0.6 * mconf + 0.4 * (1.0 - unc_v / 12.0), 0.1, 0.99))
                     rec_records[r_idx]["preds"].append(float(pred_v))
-                    rec_records[r_idx]["confs"].append(conf)
+                    rec_records[r_idx]["confs"].append(float(conf))
 
         win_errors, rec_errors, gt_hrs, pred_hrs, all_confs = [], [], [], [], []
         total_wins = len(batch_x)
@@ -175,7 +151,7 @@ def _evaluate_subset(
 
 
 def run_c1_c7_benchmark(ckpt_path: Optional[str] = None):
-    print("=== COMMENCING OFFICIAL IEEE SPC 2027 C1 - C7 BENCHMARK (V2) ===")
+    print("=== COMMENCING OFFICIAL IEEE SPC 2027 C1 - C7 BENCHMARK (V3.1) ===")
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Executing on compute device: {device}")
 
@@ -217,7 +193,7 @@ def run_c1_c7_benchmark(ckpt_path: Optional[str] = None):
 
     organizer_dir = Path(ROOT) / "data" / "cached_features" / "organizer"
     all_org_files = sorted(list(organizer_dir.glob("*.npz")))
-    _, val_all = collect_quality_real_recordings(include_ubfc=True)
+    _, val_all = collect_quality_real_recordings(include_ubfc=True, include_mcd=True, include_biases=True)
     val_org_files = [p for p in val_all if "organizer" in p.parts]
     val_ubfc_files = [p for p in val_all if "ubfc" in p.parts]
     val_mcd_files = [p for p in val_all if "mcd_real" in p.parts]
@@ -266,7 +242,7 @@ def run_c1_c7_benchmark(ckpt_path: Optional[str] = None):
 
     md_lines = [
         "# Official IEEE SP Cup 2027 Phase 1 Benchmark Results",
-        "**Model Evaluated:** OmniPhysNet v2 (Cross-Zone Vascular & Spectral-Harmonic ZOH ODE)",
+        "**Model Evaluated:** OmniPhysNet v3.1 (141-Bin 1-BPM Spectral-Harmonic + CHROM + ZOH SSM)",
         f"**Checkpoint(s):** `{ckpt_label}`",
         f"**Evaluation Cohort:** Sri Ramachandra Clinical ({len(all_org_files)} total; {len(val_org_files)} unseen patient-disjoint val) + {len(val_ubfc_files)} unseen UBFC-rPPG subjects",
         f"**Timestamp:** {time.strftime('%Y-%m-%d %H:%M:%S')}",

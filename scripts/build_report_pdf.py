@@ -28,6 +28,7 @@ def build_pdf() -> Path:
     full = bench["full_cohort"]
     held = bench["heldout_disjoint"]
     ubfc = bench["heldout_ubfc"]
+    multi = bench.get("heldout_multidomain", {})
     fgap_f = bench.get("fairness_gap_full", 0.0)
     fgap_h = bench.get("fairness_gap_heldout", 0.0)
 
@@ -37,10 +38,12 @@ def build_pdf() -> Path:
         fr = full[cid]
         hr = held[cid]
         ur = ubfc.get(cid)
+        mr = multi.get(cid)
         u_str = f"<b>{ur['mae_bpm']:.2f}</b> / {ur['pearson_r']:.3f}" if ur else "—"
+        m_str = f"<b>{mr['mae_bpm']:.2f}</b> / {mr['pearson_r']:.3f}" if mr else "—"
         f_str = f"<b>{fr['mae_bpm']:.2f}</b> / {fr['pearson_r']:.3f}" if cid == "C6" else f"{fr['mae_bpm']:.2f} / {fr['pearson_r']:.3f}"
         h_str = f"<b>{hr['mae_bpm']:.2f}</b> / {hr['pearson_r']:.3f}" if cid == "C6" else f"{hr['mae_bpm']:.2f} / {hr['pearson_r']:.3f}"
-        rows_html += f"<tr><td><b>{fr['name']}</b></td><td>{f_str}</td><td>{h_str}</td><td>{u_str}</td></tr>\n"
+        rows_html += f"<tr><td><b>{fr['name']}</b></td><td>{f_str}</td><td>{h_str}</td><td>{u_str}</td><td>{m_str}</td></tr>\n"
 
     assets = ROOT / "docs" / "assets"
     img_roi13 = _b64_img(assets / "roi_subject13.png")
@@ -83,14 +86,14 @@ def build_pdf() -> Path:
 </head>
 <body>
   <div class="title-block">
-    <h1>OmniPhysNet v2.1: Multi-Zone Continuous-Time State-Space Estimation for Constraint-Resilient Facial Heart Rate Monitoring</h1>
+    <h1>OmniPhysNet v3.1: High-Resolution Continuous-Time State-Space Estimation for Constraint-Resilient Facial Heart Rate Monitoring</h1>
     <div class="authors"><b>Team FemtoSecSazz</b> (IEEE SP Cup Team ID: 28898)</div>
     <div class="affil">2027 IEEE Signal Processing Cup — Round 1 Technical Report | https://github.com/usmedishetty/SPC-RRU</div>
   </div>
 
   <div class="cols">
     <div class="abstract">
-      <b><i>Abstract</i>—We present FaceVitals (<code>OmniPhysNet v2.1</code>), a hybrid biophysical and neural framework for non-contact Heart Rate (HR) extraction from standard RGB facial videos across the seven deployment constraints of the 2027 IEEE Signal Processing Cup (C1–C7). The pipeline pairs a deterministic perceptual front-end—Kalman and upper-face Re-ID tracking (C3), Lux-Conditioned Luminance Multi-Scale Retinex (C1), CIE <i>L*a*b*</i> Individual Typology Angle conditioning (C2), and surgical mask cheek gating (C7)—with a 3-fold sequence ensemble (274,855 parameters per fold). Each fold combines a 7-zone Cross-Zone Vascular Attention encoder, an ITA-FiLM dilated causal TCN stem, a 2-layer Continuous-Time Zero-Order Hold (ZOH) diagonal State-Space Model (C5) accelerated by O(log L) Kogge–Stone scans, and a 71-bin Spectral-Harmonic frequency network. Demographic metadata (<code>age, SBP, DBP, SpO2</code>) are strictly zero-masked during HR inference. On subject-disjoint unseen evaluations, the ensemble achieves {ubfc['Baseline']['mae_bpm']:.2f} BPM MAE (r={ubfc['Baseline']['pearson_r']:.3f}) on UBFC-rPPG, {ubfc['C7']['mae_bpm']:.2f} BPM under surgical masks (C7), and {full['Baseline']['mae_bpm']:.2f} BPM across 192 clinical recordings ({full['C6']['mae_bpm']:.2f} BPM on aging skin 55–77 yrs; fairness gap {fgap_f:.2f} BPM full / {fgap_h:.2f} BPM held-out).</b>
+      <b><i>Abstract</i>—We present FaceVitals (<code>OmniPhysNet v3.1</code>), a hybrid biophysical and neural framework for non-contact Heart Rate (HR) extraction from standard RGB facial videos across the seven deployment constraints of the 2027 IEEE Signal Processing Cup (C1–C7). The pipeline pairs deterministic perceptual defenses—Kalman and upper-face Re-ID tracking (C3), Lux-Conditioned Luminance Multi-Scale Retinex (C1), CIE <i>L*a*b*</i> Individual Typology Angle conditioning (C2), and surgical mask cheek gating (C7)—with a 5-fold sequence ensemble (292,379 parameters per fold). Each fold combines a 7-zone Cross-Zone Vascular Attention encoder with per-zone CHROM projection (preserving in-phase low-SNR hospital pulse), an ITA-FiLM dilated causal TCN stem, a 2-layer Continuous-Time Zero-Order Hold (ZOH) diagonal State-Space Model (C5) via O(log L) Kogge–Stone scans, and a 141-bin (1.0 BPM resolution) Spectral-Harmonic frequency network with octave-suppression loss and negative-entropy ensemble decoding. Demographic metadata (<code>age, SBP, DBP, SpO2</code>) are strictly zero-masked during HR inference. On subject-disjoint unseen splits across four cohorts, the 5-fold ensemble achieves {ubfc['Baseline']['mae_bpm']:.2f} BPM MAE (r={ubfc['Baseline']['pearson_r']:.3f}) on UBFC-rPPG, {ubfc['C7']['mae_bpm']:.2f} BPM under surgical masks (C7), {multi['Baseline']['mae_bpm']:.2f} BPM on unseen multi-domain hospital/diverse cohorts ({multi['C6']['mae_bpm']:.2f} BPM on elderly subjects), and {held['Baseline']['mae_bpm']:.2f} BPM (r={held['Baseline']['pearson_r']:.3f}) on unseen Sri Ramachandra patients ({full['Baseline']['mae_bpm']:.2f} BPM across all 192 clinical recordings; fairness gap {fgap_f:.2f} BPM full / {fgap_h:.2f} BPM held-out).</b>
     </div>
 
     <h2>1. Introduction &amp; Competition Constraints</h2>
@@ -112,29 +115,29 @@ def build_pdf() -> Path:
         <img src="{img_ret}" alt="C1 Retinex"/>
         <img src="{img_mask}" alt="C7 Mask Gate"/>
       </div>
-      <div class="fig-cap"><b>Fig. 1.</b> Direct OpenCV pipeline captures on unseen UBFC subjects showing 7-zone tracking (Subj 13 GT 110.0 / Pred 105.4 BPM; Subj 33 GT 113.5 / Pred 113.5 BPM), C1 LC-MSR recovery (~20 lux), and C7 mask cheek zeroing (FH 0.40, PO 0.60, CHK 0.00).</div>
+      <div class="fig-cap"><b>Fig. 1.</b> Direct OpenCV pipeline captures on unseen UBFC subjects showing 7-zone tracking (Subj 13 GT 110.0 / Pred 107.0 BPM; Subj 33 GT 113.5 / Pred 114.1 BPM), C1 LC-MSR recovery (~20 lux), and C7 mask cheek zeroing (FH 0.40, PO 0.60, CHK 0.00).</div>
     </div>
 
-    <h2>3. OmniPhysNet v2.1 Model Architecture</h2>
-    <p><code>OmniPhysNet v2.1</code> (274,855 params/fold) takes X &isin; R<sup>B&times;28&times;300</sup> and conditioning c &isin; R<sup>B&times;8</sup>. An explicit binary buffer <code>cam_cond_mask</code> zeroes [age, SBP, DBP, SpO2] from HR inference so estimates rely strictly on optical physiology.</p>
-    <h3>A. Cross-Zone Vascular Transformer &amp; ZOH State Space</h3>
-    <p>A shared stem + ITA-FiLM encodes all 7 zones independently before a 2-layer Transformer computes zone reliability weights and quality-attended spectra across 71 BPM bins [40..180, width=2]. Combined features pass through 4 causal depthwise TCN blocks (dilations d=1,2,4,8) and a 2-layer Continuous-Time Diagonal SSM:</p>
+    <h2>3. OmniPhysNet v3.1 Model Architecture</h2>
+    <p><code>OmniPhysNet v3.1</code> (292,379 params/fold) takes X &isin; R<sup>B&times;28&times;300</sup> and conditioning c &isin; R<sup>B&times;8</sup>. An explicit binary buffer <code>cam_cond_mask</code> zeroes [age, SBP, DBP, SpO2] from HR inference so estimates rely strictly on optical physiology.</p>
+    <h3>A. Cross-Zone Vascular + CHROM &amp; ZOH State Space</h3>
+    <p>Each zone augments [R, G, B, POS] with orthogonal CHROM (de Haan 2013) without inter-zone median subtraction, preserving weak in-phase hospital arterial pulses. A shared stem + ITA-FiLM encodes all 7 zones independently before a 2-layer Transformer computes zone reliability weights and attended spectra across 141 BPM bins [40..180, width=1]. Combined features pass through 4 causal depthwise TCN blocks (dilations d=1,2,4,8) and a 2-layer Continuous-Time Diagonal SSM:</p>
     <div class="eq">A&#772;<sub>t</sub> = exp(A &Delta;t), &nbsp;&nbsp; B&#772;<sub>t</sub> = A<sup>-1</sup>(A&#772;<sub>t</sub> &minus; I)B</div>
     <p>Training executes an exact O(log L) Kogge–Stone associative scan (8.6&times; GPU speedup over sequential stepping) with identical recurrent streaming parity.</p>
-    <h3>B. Spectral-Harmonic Head &amp; Confidence Routing</h3>
-    <p>Rank-8 factorized physiological attention filters non-cardiac motion and decodes BVP waveform <i>p&#770;(t)</i>, projected via 4096-pt FFT into <code>wave_logits</code>. <code>SpectralHarmonicHead</code> fuses waveform PSD, attended zone spectra, 8 latent SSM spectra, and explicit 2f/0.5f harmonic lookups. Confidence-weighted tri-head probabilities pass through CRLB routing and Viterbi decoding (|dHR/dt| &le; 8 BPM/s).</p>
+    <h3>B. High-Res 141-Bin Spectral Head &amp; Certainty Fusion</h3>
+    <p>Rank-8 factorized physiological attention filters non-cardiac motion and decodes BVP waveform <i>p&#770;(t)</i>, zero-padded to 8192-pt FFT into <code>wave_logits</code>. <code>SpectralHarmonicHead</code> fuses waveform PSD, attended zone spectra, 8 latent SSM spectra, and explicit 2f/0.5f harmonic lookups under octave regularization. Inverse aleatoric variance weighting and negative Shannon-entropy certainty fusion feed CRLB routing and Viterbi decoding (|dHR/dt| &le; 8 BPM/s).</p>
 
     <div class="fig">
       <img src="{img_bvp}" alt="BVP and PSD"/>
-      <div class="fig-cap"><b>Fig. 2.</b> Recovered 10s BVP waveform vs. CMS50E finger oximeter PPG (lag-r = 0.89) and 71-bin spectral distribution on unseen UBFC Subject 13.</div>
+      <div class="fig-cap"><b>Fig. 2.</b> Recovered 10s BVP waveform vs. CMS50E finger oximeter PPG (lag-r = 0.90) and 141-bin spectral posterior on unseen UBFC Subject 13 (GT=110.0, Pred=107.0 BPM).</div>
     </div>
 
     <h2>4. Experimental Cohort &amp; Official Benchmarks</h2>
-    <p>We evaluate a 3-fold patient-disjoint ensemble (<code>omniphys_v2_fold0..2.pt</code>) trained on 145 Sri Ramachandra Hospital clinical recordings and 34 UBFC-rPPG subjects, evaluated on untouched patient-disjoint splits (47 clinical; 8 UBFC excluding restricted subjects 21 and 27) via <code>evaluate_c1_c7_official.py</code> at 100.0% coverage.</p>
+    <p>We evaluate a 5-fold domain-stratified, patient-disjoint ensemble (<code>omniphys_v3_fold0..4.pt</code>) trained on 361 real clinical &amp; lab recordings (145 Sri Ramachandra Hospital, 34 UBFC-rPPG, 71 AiPEX <code>rppg_biases</code> India/Sierra Leone, and 111 real-video <code>MCD-rPPG</code>) via inverse-frequency domain balancing, evaluated on locked unseen splits (47 clinical, 8 UBFC excluding restricted subjects 21/27, and 38 unseen MCD+Bias) at 100.0% coverage.</p>
 
     <table>
       <thead>
-        <tr><th>Condition</th><th>Full Clin (192)<br/>MAE / r</th><th>Held-Out Clin (47)<br/>MAE / r</th><th>Held-Out UBFC (8)<br/>MAE / r</th></tr>
+        <tr><th>Condition</th><th>Full Clin (192)<br/>MAE / r</th><th>Held Clin (47)<br/>MAE / r</th><th>UBFC (8)<br/>MAE / r</th><th>MCD+Bias (38)<br/>MAE / r</th></tr>
       </thead>
       <tbody>
         {rows_html}
@@ -143,23 +146,24 @@ def build_pdf() -> Path:
 
     <div class="fig">
       <img src="{img_bench}" alt="Benchmark Chart"/>
-      <div class="fig-cap"><b>Fig. 3.</b> Subject-level MAE across C1–C7 protocols vs. Team-Kalman clinical MM-HE reference (11.64 BPM).</div>
+      <div class="fig-cap"><b>Fig. 3.</b> Subject-level MAE across C1–C7 protocols for all four cohorts vs. Team-Kalman clinical MM-HE reference (11.64 BPM).</div>
     </div>
 
-    <p>Across the clinical cohort, the Fitzpatrick fairness gap (|C2 &minus; Baseline|) stays <b>{fgap_f:.2f} BPM</b> (Full) and <b>{fgap_h:.2f} BPM</b> (Held-Out). Compared with public peer baselines, our unified C1–C7 pipeline outperforms <code>Team-Kalman</code> clinical MM-HE (11.64 BPM; 14.42 Dim; 14.94 Age 60+) and <code>ShaanNarendran</code> under surgical masks (8.562 BPM at 37.08% coverage vs. our {ubfc['C7']['mae_bpm']:.2f} BPM at 100.0%). Single-domain lab baselines (<code>Mukund1243</code> 0.549 BPM) retain lower error on stationary clean UBFC feeds, and clinical ambulatory tasks (Task2 14.08, Task3 17.59 BPM) still elevate unseen patient MAE vs. stationary segments (Other 8.55, Resting 9.84 BPM).</p>
+    <p>Across the clinical cohort, the Fitzpatrick fairness gap (|C2 &minus; Baseline|) stays <b>{fgap_f:.2f} BPM</b> (Full) and <b>{fgap_h:.2f} BPM</b> (Held-Out). Unseen clinical correlation more than doubles vs. our prior 71-bin baseline (r=0.168 &rarr; <b>{held['Baseline']['pearson_r']:.3f}</b>; MAE 12.11 &rarr; <b>{held['Baseline']['mae_bpm']:.2f} BPM</b>), while unseen elderly multi-domain error drops to <b>{multi['C6']['mae_bpm']:.2f} BPM</b> (r={multi['C6']['pearson_r']:.3f}). Our unified C1–C7 pipeline outperforms <code>Team-Kalman</code> clinical MM-HE (11.64 BPM; 14.42 Dim; 14.94 Age 60+) and <code>ShaanNarendran</code> under masks (8.562 BPM at 37.08% coverage vs. our {ubfc['C7']['mae_bpm']:.2f} BPM at 100.0%).</p>
 
     <div class="fig">
       <img src="{img_ba}" alt="Bland-Altman"/>
-      <div class="fig-cap"><b>Fig. 4.</b> Held-out window scatter (MAE 10.61 BPM, r = 0.557) and Bland–Altman agreement (Bias &minus;1.27 BPM, fairness gap 0.30 BPM).</div>
+      <div class="fig-cap"><b>Fig. 4.</b> Held-out unseen window scatter (MAE 9.07 BPM, r = 0.578 across 93 unseen subjects) and Bland–Altman agreement (Bias +2.23 BPM, fairness gap 0.07 BPM).</div>
     </div>
 
     <h2>5. Submission Verification &amp; Conclusion</h2>
-    <p>End-to-end execution of <code>process_round1.py</code> on real unseen Subject 13 video (450 frames @ 29.8 fps) runs at <b>3.01 ms p95</b> frame latency (9.19 BPM MAE over the initial 15s ramp, 81.6% CRLB 95% coverage) and produces schema-validated MATLAB v7.3 <code>Round1_Baseline_None.mat</code> packages alongside 12 passing pytest checks and 6/6 SYZYGY audits.</p>
+    <p>End-to-end execution of <code>process_round1.py</code> on real unseen Subject 13 video (450 frames @ 29.8 fps) runs at <b>13.85 ms p95</b> multi-fold frame latency (<b>7.25 BPM MAE</b>, <b>100.0%</b> CRLB 95% coverage) and produces schema-validated MATLAB v7.3 <code>Round1_Baseline_None.mat</code> packages alongside 13 passing pytest checks and 6/6 SYZYGY audits.</p>
 
     <h2>References</h2>
     <p style="font-size:8pt; line-height:1.25; margin-bottom:2px;">[1] W. Wang et al., "Algorithmic Principles of Remote PPG," <i>IEEE Trans. Biomed. Eng.</i>, vol. 64, no. 7, pp. 1479–1491, 2017.</p>
-    <p style="font-size:8pt; line-height:1.25; margin-bottom:2px;">[2] S. Bobbia et al., "Unsupervised skin tissue segmentation for remote PPG," <i>Pattern Recognit. Lett.</i>, vol. 124, pp. 82–90, 2019.</p>
-    <p style="font-size:8pt; line-height:1.25; margin-bottom:0;">[3] A. Gu and T. Dao, "Mamba: Linear-Time Sequence Modeling with Selective State Spaces," <i>arXiv:2312.00752</i>, 2023.</p>
+    <p style="font-size:8pt; line-height:1.25; margin-bottom:2px;">[2] G. de Haan and V. Jeanne, "Robust Pulse Rate From Chrominance-Based rPPG," <i>IEEE Trans. Biomed. Eng.</i>, vol. 60, no. 10, pp. 2878–2886, 2013.</p>
+    <p style="font-size:8pt; line-height:1.25; margin-bottom:2px;">[3] S. Bobbia et al., "Unsupervised skin tissue segmentation for remote PPG," <i>Pattern Recognit. Lett.</i>, vol. 124, pp. 82–90, 2019.</p>
+    <p style="font-size:8pt; line-height:1.25; margin-bottom:0;">[4] A. Gu and T. Dao, "Mamba: Linear-Time Sequence Modeling with Selective State Spaces," <i>arXiv:2312.00752</i>, 2023.</p>
   </div>
 </body>
 </html>"""

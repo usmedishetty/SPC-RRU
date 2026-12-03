@@ -63,7 +63,12 @@ def _compute_sliding_ppg_hr_trace(ppg: np.ndarray, fps: float) -> Tuple[np.ndarr
     return trace, float(np.median(hrs))
 
 
-def _process_record(row_dict: Dict, out_dir: Path, max_frames: int = 2700) -> Optional[str]:
+def _process_record(
+    row_dict: Dict,
+    out_dir: Path,
+    max_frames: int = 2700,
+    dedup_dirs: Optional[List[Path]] = None,
+) -> Optional[str]:
     pid = int(row_dict["patient_id"])
     cam = str(row_dict["camera"]).strip()
     view = str(row_dict["view"]).strip()
@@ -71,9 +76,13 @@ def _process_record(row_dict: Dict, out_dir: Path, max_frames: int = 2700) -> Op
     meta_rel = str(row_dict["meta"]).strip()
     state = "after" if "after" in vid_rel else "before"
 
-    out_path = out_dir / f"mcd_real_{pid}_{cam}_{state}.npz"
+    fname = f"mcd_real_{pid}_{cam}_{state}.npz"
+    out_path = out_dir / fname
     if out_path.exists():
         return None
+    for d in dedup_dirs or []:
+        if (d / fname).exists():
+            return None
 
     npy_path = ROOT / "data" / "mcd_rppg" / "ppg_sync_npy" / f"mcd__{pid}__{state}_{view}.npy"
     if not npy_path.exists():
@@ -216,13 +225,18 @@ def main():
     parser.add_argument("--target", type=int, default=160, help="Target total cached MCD real videos")
     parser.add_argument("--workers", type=int, default=4, help="Parallel streaming workers")
     parser.add_argument("--max-frames", type=int, default=2400, help="Max frames per video (80s @ 30fps)")
+    parser.add_argument("--out-subdir", type=str, default="mcd_real", help="Output folder under data/cached_features/")
     args = parser.parse_args()
 
-    out_dir = ROOT / "data" / "cached_features" / "mcd_real"
+    base_cache = ROOT / "data" / "cached_features"
+    out_dir = base_cache / args.out_subdir
     out_dir.mkdir(parents=True, exist_ok=True)
-    existing = len(list(out_dir.glob("*.npz")))
-    if existing >= args.target:
-        print(f"MCD real cache already has {existing} >= {args.target} files.")
+    primary_dir = base_cache / "mcd_real"
+    dedup_dirs = [primary_dir] if out_dir != primary_dir and primary_dir.exists() else []
+    existing_here = len(list(out_dir.glob("*.npz")))
+    existing_total = len({p.name for p in list(out_dir.glob("*.npz")) + (list(primary_dir.glob("*.npz")) if primary_dir.exists() else [])})
+    if existing_total >= args.target:
+        print(f"MCD real cache already has {existing_total} >= {args.target} files.")
         return
 
     db = pd.read_csv(str(ROOT / "data" / "mcd_rppg" / "db.csv"))
@@ -233,17 +247,28 @@ def main():
     sub["is_usb"] = (sub["camera"] == "USBVideo").astype(int)
     sub = sub.sort_values(by=["is_elderly", "is_usb", "patient_id", "video"], ascending=[False, False, True, True])
 
-    rows = [r.to_dict() for _, r in sub.iterrows()]
+    already = {p.name for p in out_dir.glob("*.npz")}
+    for d in dedup_dirs:
+        already.update(p.name for p in d.glob("*.npz"))
+
+    pending_rows = []
+    for _, r in sub.iterrows():
+        pid = int(r["patient_id"])
+        cam = str(r["camera"]).strip()
+        state = "after" if "after" in str(r["video"]).strip() else "before"
+        if f"mcd_real_{pid}_{cam}_{state}.npz" not in already:
+            pending_rows.append(r.to_dict())
+
     print(
-        f"Streaming real MCD-rPPG hospital videos ({existing} already cached, target={args.target}, "
+        f"Streaming real MCD-rPPG hospital videos ({existing_total} total cached, {existing_here} in {args.out_subdir}, target={args.target}, "
         f"workers={args.workers})...",
         flush=True,
     )
 
-    cached = existing
-    need = max(0, args.target - existing)
+    cached = existing_total
+    need = max(0, args.target - existing_total)
     pool = ThreadPoolExecutor(max_workers=args.workers)
-    futs = [pool.submit(_process_record, rd, out_dir, args.max_frames) for rd in rows[: need * 2 + 40]]
+    futs = [pool.submit(_process_record, rd, out_dir, args.max_frames, dedup_dirs) for rd in pending_rows[: need * 2 + 40]]
     try:
         for fut in as_completed(futs):
             res = fut.result()
@@ -255,7 +280,7 @@ def main():
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
 
-    print(f"Done! Total cached real MCD-rPPG recordings: {len(list(out_dir.glob('*.npz')))}")
+    print(f"Done! Total cached in {args.out_subdir}: {len(list(out_dir.glob('*.npz')))}")
 
 
 if __name__ == "__main__":

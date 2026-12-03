@@ -90,6 +90,9 @@ def test_omniphys_v3_chrom_highres():
         torch.save({"model_state_dict": model.state_dict(), "arch": model.get_arch_config()}, ckpt_file)
         reloaded = OmniPhysNet.from_pretrained(ckpt_file, device="cpu")
         assert reloaded.hr_n_bins == 141 and reloaded.use_cm_chrom is True
+        ens = OmniPhysNet.predict_ensemble_batch([model, reloaded], x, cond)
+        assert ens["hr"].shape == (B,) and torch.isfinite(ens["hr"]).all()
+        assert ens["waveform"].shape == (B, T) and (ens["conf"] > 0).all()
     finally:
         if os.path.exists(ckpt_file):
             os.unlink(ckpt_file)

@@ -14,7 +14,7 @@ Integrates:
 
 import math
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import torch
 import torch.nn as nn
@@ -693,6 +693,73 @@ class OmniPhysNet(nn.Module):
             "spo2": {"pred": spo2_pred, "unc": spo2_cal["std"], "var": spo2_cal["var"], "crlb_var": crlb_spo2_v},
             "sbp": {"pred": sbp_pred, "unc": sbp_cal["std"], "var": sbp_cal["var"], "crlb_var": crlb_bp_v},
             "dbp": {"pred": dbp_pred, "unc": dbp_cal["std"], "var": dbp_cal["var"], "crlb_var": crlb_bp_v},
+        }
+
+    @staticmethod
+    @torch.no_grad()
+    def predict_ensemble_batch(
+        models: List["OmniPhysNet"],
+        x_channels: torch.Tensor,
+        cond: torch.Tensor,
+    ) -> Dict[str, torch.Tensor]:
+        """Inverse-variance + negative-entropy spectral certainty decoding across ensemble folds."""
+        ref = models[0]
+        target_bins = ref.hr_n_bins
+        log_n = math.log(float(max(2, target_bins)))
+
+        def _align_probs(p: torch.Tensor) -> torch.Tensor:
+            if p.shape[-1] == target_bins:
+                return p
+            p_up = F.interpolate(p.unsqueeze(1), size=target_bins, mode="linear", align_corners=True).squeeze(1)
+            return p_up / p_up.sum(dim=-1, keepdim=True).clamp(min=1e-8)
+
+        ps_list, pb_list, pw_list, w_list = [], [], [], []
+        unc_sum, fused_sum, wave_sum = None, None, None
+
+        for m in models:
+            o = m(x_channels, cond=cond)
+            hr_d = o["hr"]
+            ps_list.append(_align_probs(F.softmax(hr_d["spec_logits"].float(), dim=-1)))
+            pb_list.append(_align_probs(F.softmax(hr_d["bin_logits"].float(), dim=-1)))
+            pw_list.append(_align_probs(F.softmax(hr_d["wave_logits"].float(), dim=-1)))
+            w_list.append(1.0 / (hr_d["unc"].float() ** 2 + 1.0))
+
+            unc_sum = hr_d["unc"].float() if unc_sum is None else (unc_sum + hr_d["unc"].float())
+            fused_sum = hr_d["fused"].float() if fused_sum is None else (fused_sum + hr_d["fused"].float())
+            w_raw = o["waveform"].float()
+            w_norm = (w_raw - w_raw.mean(dim=-1, keepdim=True)) / (w_raw.std(dim=-1, keepdim=True) + 1e-6)
+            wave_sum = w_norm if wave_sum is None else (wave_sum + w_norm)
+
+        n_m = float(len(models))
+        w_m = torch.stack(w_list, dim=0)
+        w_m = w_m / w_m.sum(dim=0, keepdim=True).clamp(min=1e-8)
+
+        ps = (w_m.unsqueeze(-1) * torch.stack(ps_list, dim=0)).sum(dim=0)
+        pb = (w_m.unsqueeze(-1) * torch.stack(pb_list, dim=0)).sum(dim=0)
+        pw = (w_m.unsqueeze(-1) * torch.stack(pw_list, dim=0)).sum(dim=0)
+
+        hs = -(ps * torch.log(ps.clamp(min=1e-8))).sum(dim=-1) / log_n
+        hb = -(pb * torch.log(pb.clamp(min=1e-8))).sum(dim=-1) / log_n
+        hw = -(pw * torch.log(pw.clamp(min=1e-8))).sum(dim=-1) / log_n
+
+        head_w = F.softmax(torch.stack([10.0 * (1.0 - hs), 4.0 * (1.0 - hb), 26.0 * (1.0 - hw)], dim=-1), dim=-1)
+        p_cert = head_w[:, 0:1] * ps + head_w[:, 1:2] * pb + head_w[:, 2:3] * pw
+
+        local_half = max(3, int(round(3.0 / max(1, ref.hr_bin_w))))
+        hr_cert, mix_conf = ref._decode_probs(p_cert, half=local_half)
+        unc_mean = unc_sum / n_m
+        fused_mean = fused_sum / n_m
+
+        wf = torch.clamp((hw - 0.80) / 0.12, 0.0, 0.30)
+        hr_out = (1.0 - wf) * hr_cert + wf * fused_mean
+        conf_out = torch.clamp(0.60 * mix_conf + 0.40 * (1.0 - unc_mean / 12.0), 0.10, 0.99)
+        return {
+            "hr": hr_out,
+            "conf": conf_out,
+            "mix_conf": mix_conf,
+            "unc": unc_mean,
+            "waveform": wave_sum / n_m,
+            "wave_entropy": hw,
         }
 
 
