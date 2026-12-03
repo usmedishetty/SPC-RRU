@@ -30,8 +30,9 @@ class POSAlgorithm:
             C = rgb_traces.T # [3 x N]
             mean_c = np.mean(C, axis=1, keepdims=True) + 1e-6
             Cn = C / mean_c - 1.0
-            S1 = Cn[0, :] - Cn[1, :]
-            S2 = Cn[0, :] + Cn[1, :] - 2.0 * Cn[2, :]
+            # [R, G, B] Wang et al. IEEE TBME 2017 POS projection: S1 = G - B, S2 = -2R + G + B
+            S1 = Cn[1, :] - Cn[2, :]
+            S2 = -2.0 * Cn[0, :] + Cn[1, :] + Cn[2, :]
             std2 = np.std(S2)
             alpha = np.std(S1) / (std2 if std2 > 1e-6 else 1e-6)
             return S1 + alpha * S2
@@ -45,8 +46,9 @@ class POSAlgorithm:
             mean_c = np.mean(sub_c, axis=1, keepdims=True) + 1e-6
             Cn = sub_c / mean_c - 1.0
 
-            S1 = Cn[0, :] - Cn[1, :]
-            S2 = Cn[0, :] + Cn[1, :] - 2.0 * Cn[2, :]
+            # [R, G, B] Wang et al. IEEE TBME 2017 POS projection: S1 = G - B, S2 = -2R + G + B
+            S1 = Cn[1, :] - Cn[2, :]
+            S2 = -2.0 * Cn[0, :] + Cn[1, :] + Cn[2, :]
             std2 = np.std(S2)
             alpha = np.std(S1) / (std2 if std2 > 1e-6 else 1e-6)
             h_win = S1 + alpha * S2

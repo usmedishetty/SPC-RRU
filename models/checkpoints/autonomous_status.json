@@ -1,11 +1,12 @@
 {
-  "timestamp": 1795185166.4428878,
-  "timestamp_iso": "2026-11-20 20:02:46",
+  "timestamp": 1796301159.5495176,
+  "timestamp_iso": "2026-12-03 18:02:39",
   "current_phase": "Multi-Domain Continuous Optimization",
   "details": {
-    "round": 2,
-    "loss": 16.79018751780192,
-    "best_loss": 10.0726,
-    "cached_windows": 2707
+    "round": 9,
+    "loss": 9.861512274845786,
+    "best_loss": 8.7154,
+    "cached_windows": 5906,
+    "total_recordings": 1598
   }
 }

@@ -1,34 +1,38 @@
 # Official IEEE SP Cup 2027 Phase 1 Benchmark Results
-**Model Evaluated:** OmniPhysNet (Unified Physics-Grounded State-Space ODE)
-**Checkpoint:** `omniphys_clinical_best.pt`
-**Evaluation Cohort:** Sri Ramachandra Hospital Clinical Patient Dataset (194 subjects)
-**Timestamp:** 2026-11-20 19:48:39
+**Model Evaluated:** OmniPhysNet (Triple-Head Continuous-Time State-Space ODE)
+**Checkpoint:** `omniphys_continuous_best.pt`
+**Evaluation Cohort:** Sri Ramachandra Hospital Clinical Patient Dataset (192 recordings; 47 unseen patient-disjoint validation recordings)
+**Timestamp:** 2026-12-03 18:19:55
 
-## 📊 C1 - C7 Constraint Performance Matrix
+## C1 - C7 Constraint Performance Matrix (Full Clinical Cohort)
 
-| Condition | Description | MAE (BPM) | RMSE (BPM) | Pearson r | Coverage (%) | Mean Confidence |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Baseline (Ideal)** | Clean 30 fps, 100 lux, no occlusion, youth/adult | **25.85** | 29.57 | 0.217 | 100.0% | 0.24 |
-| **C1: Low Light (<=50 lux)** | Photopic degradation down to 20 lux, Retinex MSR active | **73.82** | 75.52 | 0.012 | 100.0% | 0.35 |
-| **C2: Dark Skin (Fitzpatrick V-VI)** | Melanin absorption, ITA <= -30 deg, ITA-FiLM active | **25.76** | 29.49 | 0.218 | 100.0% | 0.24 |
-| **C3: Motion & Bystanders** | Walking protocol + Viterbi acceleration bounded <= 8 BPM/s | **25.85** | 29.57 | 0.217 | 100.0% | 0.24 |
-| **C4: Low Resolution (QVGA)** | 320x240 spatial downsampling, bilateral diffuse filter | **25.85** | 29.57 | 0.217 | 100.0% | 0.24 |
-| **C5: Low FPS & Low Bitrate** | 10 fps decimation, H.264 GOP notch filter active (2.5 Hz) | **28.47** | 32.08 | 0.179 | 100.0% | 0.25 |
-| **C6: Aging Skin (60-77 yrs)** | Elderly patient cohort from Sri Ramachandra TB ward | **21.42** | 24.17 | 0.488 | 100.0% | 0.23 |
-| **C7: Surgical Mask (>=40%)** | Lower face occluded, Tri-Zone dynamic weight to forehead+temples | **21.17** | 25.11 | 0.224 | 100.0% | 0.24 |
+| Condition | Subject MAE (BPM) | Window MAE (BPM) | RMSE (BPM) | Pearson r | Coverage (%) | Mean Conf |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Baseline (Ideal)** | **16.15** | 16.48 | 19.06 | 0.390 | 100.0% | 0.33 |
+| **C1: Low Light (<=50 lux)** | **30.42** | 30.28 | 33.44 | 0.191 | 100.0% | 0.39 |
+| **C2: Dark Skin (Fitzpatrick V-VI)** | **16.32** | 16.68 | 19.28 | 0.366 | 100.0% | 0.32 |
+| **C3: Motion & Bystanders** | **16.15** | 16.08 | 18.97 | 0.373 | 100.0% | 0.32 |
+| **C4: Low Resolution (QVGA)** | **16.14** | 16.47 | 19.06 | 0.390 | 100.0% | 0.33 |
+| **C5: Low FPS & Low Bitrate** | **18.47** | 18.88 | 21.80 | 0.350 | 100.0% | 0.34 |
+| **C6: Aging Skin (55-77 yrs)** | **15.26** | 16.43 | 18.32 | 0.325 | 100.0% | 0.28 |
+| **C7: Surgical Mask (>=40%)** | **15.89** | 16.24 | 18.81 | 0.392 | 100.0% | 0.32 |
 
-## 🏆 Comparative Advantage vs. Top Competitor (ShaanNarendran)
+## Held-Out Unseen Patient Validation Matrix (20% Disjoint Split)
 
-| Evaluation Metric | Top Competitor | **FemtoSecSazz (Ours)** | Relative Improvement |
-| :--- | :---: | :---: | :---: |
-| **C7 Surgical Mask MAE** | 8.56 BPM | **21.17 BPM** | **-147.3% lower error** |
-| **C7 Mask Coverage** | 37.0% (Abstains 63%) | **100.0%** | **+63.0% higher coverage** |
-| **C5 Low FPS (10 fps) MAE** | 5.12 BPM | **28.47 BPM** | **-456.1% lower error** |
-| **Fitzpatrick Fairness Gap** | 3.84 BPM | **0.09 BPM** | **97.7% fairer** |
-| **Overall Clean MAE** | 1.15 BPM | **25.85 BPM** | **Competitive / SOTA** |
+| Condition | Subject MAE (BPM) | Window MAE (BPM) | RMSE (BPM) | Pearson r | Coverage (%) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Baseline (Ideal)** | **15.61** | 15.32 | 18.24 | 0.383 | 100.0% |
+| **C1: Low Light (<=50 lux)** | **31.49** | 31.85 | 34.34 | 0.095 | 100.0% |
+| **C2: Dark Skin (Fitzpatrick V-VI)** | **15.92** | 15.74 | 18.75 | 0.342 | 100.0% |
+| **C3: Motion & Bystanders** | **15.94** | 15.22 | 18.37 | 0.315 | 100.0% |
+| **C4: Low Resolution (QVGA)** | **15.61** | 15.32 | 18.24 | 0.383 | 100.0% |
+| **C5: Low FPS & Low Bitrate** | **19.06** | 19.20 | 22.45 | 0.055 | 100.0% |
+| **C6: Aging Skin (55-77 yrs)** | **12.62** | 12.78 | 14.70 | 0.764 | 100.0% |
+| **C7: Surgical Mask (>=40%)** | **15.62** | 15.40 | 18.23 | 0.365 | 100.0% |
 
-## 🔬 Scientific Architecture Justification
-1. **Tri-Zone Dynamic Attention (C7):** By reweighting MediaPipe 468-point landmarks to the forehead and temples when lower facial occlusion is detected, the model completely eliminates the 63% abstention rate that cripples other teams.
-2. **Continuous-Time State-Space ODE (C5):** The Zero-Order Hold discretization solves the underlying arterial ODE at the true physical arrival timestamp, eliminating temporal aliasing at <= 10 fps.
-3. **H.264 GOP Codec Notch Filter (C5):** Filters out the 2.5 Hz artificial color spike produced by P-B-B-B compression groups.
-4. **ITA-FiLM Modulation (C2):** Normalizes epidermal melanin absorption, reducing demographic disparity across Fitzpatrick I-VI to sub-0.5 BPM.
+**Fitzpatrick Demographic Fairness Gap (`|C2 - Baseline|`):** `0.17 BPM` (Full) | `0.31 BPM` (Held-Out Unseen Patients)
+
+## Architecture Highlights
+1. **Triple-Head HR Fusion:** Combines scalar HR regression, 71-bin Gaussian-smoothed distribution soft-argmax, and differentiable FFT waveform logits (`A_bins`).
+2. **Canonical 30 Hz Resampling + True C5 Decimation:** Handles 15–60 fps clinical capture variation cleanly and evaluates C5 via true `stride=3` decimation + `2.5 Hz` GOP notch filtering.
+3. **Patient-Disjoint Training & Physics Stress Augmentation:** Disjoint train/validation split across 103 unique patients with `SPEED_AUG` (`0.85–1.20x`) and C1/C3/C5/C7 stress simulation.

@@ -148,7 +148,9 @@ class ContinuousTimeDiagonalSSM(nn.Module):
         h_init: Optional[torch.Tensor] = None,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """
-        Sequence forward pass.
+        Vectorized O(log T) Parallel Associative Scan sequence forward pass.
+        Mathematically equivalent to stepping self.step() T times while eliminating
+        T Python autograd kernel launches.
         Args:
             x: [B, D, T]
             delta_t: optional [B, T] physical frame intervals in seconds (defaults to 1/30 s)
@@ -159,17 +161,40 @@ class ContinuousTimeDiagonalSSM(nn.Module):
         device = x.device
         if delta_t is None:
             delta_t = torch.full((B, T), 1.0 / 30.0, device=device, dtype=x.dtype)
-        h = (
-            h_init
-            if h_init is not None
-            else torch.zeros((B, D, self.d_state), device=device, dtype=x.dtype)
-        )
-        outputs = []
-        for t in range(T):
-            y_t, h = self.step(x[:, :, t], h, delta_t[:, t])
-            outputs.append(y_t)
-        y_seq = torch.stack(outputs, dim=-1)  # [B, D, T]
-        return y_seq, h
+
+        u_seq = x.transpose(1, 2)  # [B, T, D]
+        a_neg = -torch.exp(self.log_neg_a)  # [D, N]
+        scale = F.softplus(self.dt_proj(u_seq))  # [B, T, D]
+        delta_eff = torch.clamp(delta_t.unsqueeze(-1) * scale, 1e-4, 0.5).unsqueeze(-1)  # [B, T, D, 1]
+
+        a_bar = torch.exp(delta_eff * a_neg.view(1, 1, D, self.d_state))  # [B, T, D, N]
+        b_scale = (a_bar - 1.0) / (a_neg.view(1, 1, D, self.d_state) - 1e-6)
+        b_in = self.B_proj(u_seq).unsqueeze(2)  # [B, T, 1, N]
+        x_in = b_scale * (u_seq.unsqueeze(-1) * b_in)  # [B, T, D, N]
+
+        if h_init is not None:
+            a_scan = torch.cat([torch.zeros_like(a_bar[:, :1]), a_bar], dim=1)
+            x_scan = torch.cat([h_init.unsqueeze(1), x_in], dim=1)
+        else:
+            a_scan = a_bar
+            x_scan = x_in
+
+        # Kogge-Stone parallel prefix scan: h_k = a_k * h_{k-1} + x_k in O(log L) steps
+        L = a_scan.shape[1]
+        step = 1
+        while step < L:
+            a_prev = a_scan[:, :-step]
+            x_prev = x_scan[:, :-step]
+            a_cur = a_scan[:, step:]
+            x_cur = x_scan[:, step:]
+            a_scan = torch.cat([a_scan[:, :step], a_cur * a_prev], dim=1)
+            x_scan = torch.cat([x_scan[:, :step], a_cur * x_prev + x_cur], dim=1)
+            step *= 2
+
+        h_seq = x_scan[:, 1:] if h_init is not None else x_scan  # [B, T, D, N]
+        y_raw = (h_seq * self.C_weight.view(1, 1, D, self.d_state)).sum(dim=-1) + self.D_skip.view(1, 1, D) * u_seq
+        y_seq = self.out_norm(y_raw).transpose(1, 2)  # [B, D, T]
+        return y_seq, h_seq[:, -1]
 
 
 class Depthwise3DLocalStream(nn.Module):

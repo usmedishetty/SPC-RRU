@@ -1,45 +1,191 @@
 """
-OmniPhysNet Clinical Calibration & Fine-Tuning Engine.
-Trains/fine-tunes OmniPhysNet on the 194 clinical patient recordings from Sri Ramachandra Hospital.
-Dynamically re-scans data/cached_features/organizer/ so it trains continuously as new patients are ingested.
-Applies:
-  - FactorizedPhysAttention (FSAM)
-  - Melanin ITA-FiLM conditioning (Constraint C2)
-  - Continuous-Time State-Space ODE (Constraint C5)
-  - Multi-Harmonic Comb Loss (L_comb)
+Quality-First Multi-Domain OmniPhysNet v2 Clinical + UBFC Training Engine
+for IEEE SPC 2027 (FaceVitals Round 1).
+
+Core Principles ("Quality > Quantity"):
+  1. Canonical 30.0 Hz Uniform Time Grid & 10.0s (300-frame) Windows (6 BPM FFT res).
+  2. Bandpassed [0.65, 3.2 Hz] ratio-preserving ROI RMS scaling + fixed Wang RGB POS.
+  3. Phase-safe supervision: real CMS50E PPG wave loss ONLY on UBFC (`has_real_wave=1`),
+     phase-invariant 71-bin Spectral-Harmonic KL + Freq Target + Huber HR on clinical data.
+  4. Patient-disjoint 80/20 splits across Sri Ramachandra Hospital, rppg_biases, and UBFC.
+  5. Convergence-based Early Stopping + Lower-LR Polishing Stage driven by unseen
+     patient-disjoint Composite Validation MAE (Clean + C1 + C5 + C7).
 """
 
+import json
 import os
 import sys
 import time
-import json
-import glob
 from pathlib import Path
-from typing import Dict, List, Tuple, Any
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
+import scipy.signal as sps
 import torch
-import torch.nn as nn
-from torch.utils.data import Dataset, DataLoader
+from torch.utils.data import DataLoader, Dataset
 
-# Windows console UTF-8 support
 if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
-if hasattr(sys.stderr, "reconfigure"):
-    sys.stderr.reconfigure(encoding="utf-8", line_buffering=True)
+    sys.stdout.reconfigure(encoding="utf-8")
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from src.models.omniphys import OmniPhysNet, OmniPhysComprehensiveLoss
+from src.classical.filter_bank import PhysiologicalFilterBank
 from src.classical.rppg_pos import POSAlgorithm
+from src.models.omniphys import OmniPhysComprehensiveLoss, OmniPhysNet
+
+CANONICAL_FS = 30.0
+CANONICAL_WINDOW = 300  # 10.0 seconds at 30 Hz
+_SOS_CARDIAC = sps.butter(3, [0.65 / (CANONICAL_FS / 2.0), 3.2 / (CANONICAL_FS / 2.0)], btype="band", output="sos")
+
+
+def resample_1d_or_2d(arr: np.ndarray, src_fps: float, dst_fps: float = CANONICAL_FS) -> np.ndarray:
+    """Resample (T, ...) array cleanly from src_fps onto canonical dst_fps grid."""
+    n = arr.shape[0]
+    if n < 4 or abs(src_fps - dst_fps) <= 0.35:
+        return arr.astype(np.float32)
+    dur = (n - 1) / max(1.0, float(src_fps))
+    n_new = max(8, int(round(dur * dst_fps)) + 1)
+    t_old = np.linspace(0.0, dur, n)
+    t_new = np.linspace(0.0, dur, n_new)
+    flat = arr.reshape(n, -1)
+    out = np.stack([np.interp(t_new, t_old, flat[:, j]) for j in range(flat.shape[1])], axis=1)
+    return out.reshape((n_new,) + arr.shape[1:]).astype(np.float32)
+
+
+def bandpass_zero_phase(arr_tc: np.ndarray) -> np.ndarray:
+    """Zero-phase [0.65, 3.2 Hz] cardiac bandpass across axis 0 (time)."""
+    if arr_tc.shape[0] < 24:
+        return (arr_tc - np.mean(arr_tc, axis=0, keepdims=True)).astype(np.float32)
+    try:
+        return sps.sosfiltfilt(_SOS_CARDIAC, arr_tc.astype(np.float64), axis=0).astype(np.float32)
+    except Exception:
+        return (arr_tc - np.mean(arr_tc, axis=0, keepdims=True)).astype(np.float32)
+
+
+def fast_interp_2d(arr_ct: np.ndarray, out_len: int) -> np.ndarray:
+    """Vectorized linear resampling along time axis for [C, T_in] -> [C, out_len]."""
+    c, n = arr_ct.shape
+    if n == out_len:
+        return arr_ct.copy()
+    pos = np.linspace(0.0, n - 1, out_len, dtype=np.float32)
+    lo = np.floor(pos).astype(np.int64)
+    hi = np.minimum(lo + 1, n - 1)
+    w = (pos - lo)[None, :]
+    return (arr_ct[:, lo] * (1.0 - w) + arr_ct[:, hi] * w).astype(np.float32)
+
+
+def apply_unit_stress(
+    c28: np.ndarray,
+    cond: np.ndarray,
+    rng: np.random.Generator,
+    mode: Optional[str] = None,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Apply physically scaled C1/C3/C5/C7 degradations to unit-RMS (std ~ 1.0)
+    bandpassed 28-channel windows.
+    """
+    c28 = c28.copy()
+    cond = cond.copy()
+    W = c28.shape[1]
+    head_vel = np.zeros(W, dtype=np.float32)
+
+    if mode is None:
+        do_c1 = rng.random() < 0.35
+        do_c5 = rng.random() < 0.25
+        do_c7 = rng.random() < 0.30
+        do_c3 = rng.random() < 0.25
+    else:
+        do_c1 = mode == "C1"
+        do_c5 = mode == "C5"
+        do_c7 = mode == "C7"
+        do_c3 = mode == "C3"
+
+    # C2: Darker skin ITA simulation when testing fairness
+    if mode == "C2" and cond[0] > -10.0:
+        cond[0] = -35.0
+
+    # C1: Low Light (15 - 50 lux) + sensor shot/read noise calibrated to std ~ 1.0 pulse
+    if do_c1:
+        lux = 20.0 if mode == "C1" else float(rng.uniform(15.0, 50.0))
+        noise_std = 0.22 * np.sqrt(50.0 / max(lux, 5.0))
+        c28 += rng.normal(0.0, noise_std, size=c28.shape).astype(np.float32)
+        cond[1] = lux
+    elif mode is None:
+        cond[1] = float(rng.uniform(60.0, 140.0))
+
+    # C4: Low resolution QVGA spatial quantization perturbation
+    if mode == "C4":
+        c28 += rng.normal(0.0, 0.08, size=c28.shape).astype(np.float32)
+
+    # C5: True 10 fps temporal decimation + 2.5 Hz H.264 GOP flicker + notch filter
+    if do_c5:
+        stride = 3
+        t_full = np.arange(W, dtype=np.float32)
+        t_sub = np.arange(0, W, stride, dtype=np.float32)
+        gop_wave = 0.40 * np.sin(2.0 * np.pi * 2.5 * (t_sub / CANONICAL_FS)).astype(np.float32)
+        for ch in range(28):
+            sub = c28[ch, ::stride] + (gop_wave if (ch % 4) != 3 else 0.0)
+            c28[ch] = np.interp(t_full, t_sub, sub)
+        try:
+            c28[:24, :] = PhysiologicalFilterBank.remove_codec_gop_flicker(
+                c28[:24, :].T, fps=CANONICAL_FS
+            ).T
+        except Exception:
+            pass
+        cond[2] = 10.0
+
+    # C7: Surgical Mask Occlusion (zero lower cheek ROI 6, attenuate periocular partially)
+    if do_c7:
+        occ = 0.50 if mode == "C7" else float(rng.uniform(0.40, 0.65))
+        c28[24:28, :] = 0.0
+        if mode is None and rng.random() < 0.40:
+            c28[16:20, :] *= 0.4
+        cond[7] = occ
+
+    # C3: Rigid head motion transient correlated with head_vel
+    if do_c3:
+        t_s = np.linspace(0.0, W / CANONICAL_FS, W, dtype=np.float32)
+        f_mot = 1.1 if mode == "C3" else float(rng.uniform(0.65, 2.2))
+        phase = 0.5 if mode == "C3" else float(rng.uniform(0, 6.28))
+        mot_amp = 0.55 if mode == "C3" else float(rng.uniform(0.35, 0.80))
+        mot_wave = np.sin(2.0 * np.pi * f_mot * t_s + phase)
+        for ch in range(28):
+            if (ch % 4) != 3:
+                c28[ch] += mot_amp * mot_wave
+        head_vel = np.abs(np.gradient(mot_wave)).astype(np.float32) * 10.0
+
+    return c28.astype(np.float32), cond.astype(np.float32), head_vel
+
+
+def get_subject_group_id(p: Path) -> str:
+    """Extract base patient identifier so all recordings of one person share train/val fold."""
+    stem = p.stem
+    if "organizer" in p.parts:
+        try:
+            d = np.load(str(p), allow_pickle=True)
+            if "subject_id" in d:
+                sid = str(d["subject_id"])
+                parts = sid.split("_")
+                return f"org_{parts[0]}_{parts[1]}" if len(parts) >= 2 else f"org_{sid}"
+        except Exception:
+            pass
+        parts = stem.split("_")
+        return f"org_{parts[0]}_{parts[1]}" if len(parts) >= 2 else f"org_{stem}"
+    if "ubfc" in p.parts or stem.startswith("ubfc_"):
+        return f"ubfc_{stem.replace('ubfc_', '')}"
+    if stem.startswith("video"):
+        return f"bias_{stem.split('_')[0]}"
+    return stem
 
 
 class ClinicalNPZDataset(Dataset):
     """
-    High-speed in-memory cached Dataset loader for clinical patient features.
-    Precomputes 28-channel tensors (7 ROIs x [R, G, B, POS]) once per video.
+    Unified in-memory dataset loader with canonical 30 Hz resampling, zero-phase
+    [0.65, 3.2 Hz] bandpass + ratio-preserving ROI RMS scaling, real UBFC waveforms,
+    and unit-calibrated C1-C7 + SPEED_AUG augmentations.
     """
+
     ROI_NAMES = [
         "forehead",
         "left_forehead",
@@ -49,123 +195,192 @@ class ClinicalNPZDataset(Dataset):
         "right_periocular",
         "left_cheek",
     ]
-    _FILE_CACHE: Dict[str, Dict[str, Any]] = {}
+    _FILE_CACHE: Dict[str, Optional[Dict[str, Any]]] = {}
 
     @classmethod
-    def preload_file(cls, p: Path) -> Dict[str, Any]:
+    def preload_file(cls, p: Path) -> Optional[Dict[str, Any]]:
         p_str = str(p)
         if p_str in cls._FILE_CACHE:
             return cls._FILE_CACHE[p_str]
 
         try:
-            data = np.load(p_str)
-            fps = float(data.get("fps", 30.0))
+            data = np.load(p_str, allow_pickle=True)
+            fps = float(data["fps"]) if "fps" in data else CANONICAL_FS
+            if fps <= 1.0 or fps > 240.0:
+                fps = CANONICAL_FS
 
+            has_real_wave = 0.0
+            real_wave_30hz = None
+
+            # Branch 1: Precomputed c28 tensor (rppg_biases video*_*.npz)
             if "c28" in data:
-                c28_full = data["c28"].astype(np.float32)
-                n_frames = c28_full.shape[1]
-                if "ground_truth_pr" in data:
+                c28_raw = data["c28"].astype(np.float32)
+                if "gt_hr" in data:
+                    gt_pr = float(data["gt_hr"])
+                elif "ground_truth_pr" in data:
                     gt_pr = float(data["ground_truth_pr"])
                 else:
-                    pos_trace = c28_full[3, :]
-                    fft_mag = np.abs(np.fft.rfft(pos_trace))
-                    freqs = np.fft.rfftfreq(n_frames, d=1.0 / fps)
-                    valid = (freqs >= 0.7) & (freqs <= 3.0)
-                    if np.any(valid):
-                        best_f = freqs[valid][np.argmax(fft_mag[valid])]
-                        gt_pr = float(best_f * 60.0)
-                    else:
-                        gt_pr = 75.0
-
-                skin_tone = int(data.get("skin_tone", 4))
-                ita_map = {1: 55.0, 2: 45.0, 3: 35.0, 4: 15.0, 5: -10.0, 6: -35.0}
-                ita = ita_map.get(skin_tone, float(data.get("ita_deg", 25.0)))
-                fitz_idx = max(0, min(5, skin_tone - 1))
-                age = float(data.get("age", 45.0))
-                spo2 = float(data.get("ground_truth_spo2", 98.0))
-                sbp = float(data.get("ground_truth_sbp", 120.0))
-                dbp = float(data.get("ground_truth_dbp", 80.0))
-            else:
-                n_frames = int(data.get("n_frames", 0))
-                gt_pr = float(data.get("ground_truth_pr", 0.0))
-                if n_frames < 100 or gt_pr < 40.0 or gt_pr > 200.0:
+                    cls._FILE_CACHE[p_str] = None
+                    return None
+                if gt_pr < 42.0 or gt_pr > 180.0:
+                    cls._FILE_CACHE[p_str] = None
                     return None
 
-                c28_full = np.zeros((28, n_frames), dtype=np.float32)
-                pos_alg = POSAlgorithm(fps=fps)
+                if "cond" in data and len(data["cond"]) >= 8:
+                    raw_cond = data["cond"].astype(np.float32)
+                    ita = float(raw_cond[0])
+                    if abs(fps - CANONICAL_FS) < 0.1 and 5.0 <= float(raw_cond[2]) <= 120.0:
+                        fps = float(raw_cond[2])
+                else:
+                    skin_tone = int(data["skin_tone"]) if "skin_tone" in data else 4
+                    ita = {1: 55.0, 2: 45.0, 3: 32.0, 4: 15.0, 5: -12.0, 6: -35.0}.get(skin_tone, 15.0)
+
+                fitz_idx = 4 if ita < -15.0 else (3 if ita < 10.0 else 2)
+                c28_res = resample_1d_or_2d(c28_raw.T, src_fps=fps, dst_fps=CANONICAL_FS)  # [T, 28]
+                c28_bp = bandpass_zero_phase(c28_res)
+                c28_30hz = np.zeros_like(c28_bp.T, dtype=np.float32)
+                for roi_i in range(7):
+                    o = roi_i * 4
+                    rgb_bp = c28_bp[:, o : o + 3]
+                    rms_rgb = float(np.sqrt(np.mean(rgb_bp ** 2))) + 1e-6
+                    c28_30hz[o : o + 3] = np.tanh((rgb_bp / rms_rgb) / 4.0).T * 4.0
+                    pos_bp = c28_bp[:, o + 3]
+                    c28_30hz[o + 3] = np.tanh((pos_bp / (float(np.std(pos_bp)) + 1e-6)) / 4.0) * 4.0
+
+                n_frames = c28_30hz.shape[1]
+                age = float(data["age"]) if "age" in data else 35.0
+                spo2 = float(data["ground_truth_spo2"]) if "ground_truth_spo2" in data else 98.0
+                sbp = float(data["ground_truth_sbp"]) if "ground_truth_sbp" in data else 120.0
+                dbp = float(data["ground_truth_dbp"]) if "ground_truth_dbp" in data else 80.0
+
+            # Branch 2: Multi-ROI RGB recordings (organizer/*.npz and ubfc/*.npz)
+            else:
+                n_raw = int(data["n_frames"]) if "n_frames" in data else 0
+                gt_pr = float(data["ground_truth_pr"]) if "ground_truth_pr" in data else 0.0
+                if n_raw < 90 or gt_pr < 42.0 or gt_pr > 180.0:
+                    cls._FILE_CACHE[p_str] = None
+                    return None
+
+                sample_trace = data["mean_rgb"].astype(np.float32)
+                res_sample = resample_1d_or_2d(sample_trace, src_fps=fps, dst_fps=CANONICAL_FS)
+                n_frames = res_sample.shape[0]
+                if n_frames < 120:
+                    cls._FILE_CACHE[p_str] = None
+                    return None
+
+                c28_30hz = np.zeros((28, n_frames), dtype=np.float32)
+                pos_alg = POSAlgorithm(fps=CANONICAL_FS)
 
                 for roi_i, roi_name in enumerate(cls.ROI_NAMES):
                     key = f"zone_{roi_name}"
-                    rgb_trace = data[key] if key in data else data["mean_rgb"]
-                    if len(rgb_trace) != n_frames:
-                        continue
-
+                    rgb_raw = data[key].astype(np.float32) if key in data else sample_trace
+                    if len(rgb_raw) != n_raw:
+                        rgb_raw = sample_trace
+                    rgb_trace = resample_1d_or_2d(rgb_raw, src_fps=fps, dst_fps=CANONICAL_FS)
                     mean_c = np.mean(rgb_trace, axis=0, keepdims=True) + 1e-5
-                    rgb_norm = (rgb_trace / mean_c) - 1.0
+                    rgb_bp = bandpass_zero_phase((rgb_trace / mean_c) - 1.0)
+                    roi_rms = float(np.sqrt(np.mean(rgb_bp ** 2))) + 1e-6
+                    rgb_scaled = np.tanh((rgb_bp / roi_rms) / 4.0) * 4.0
 
                     try:
-                        pos = pos_alg.extract_bvp(rgb_trace)
-                        pos = (pos - np.mean(pos)) / (np.std(pos) + 1e-5)
+                        pos_raw = pos_alg.extract_bvp(rgb_trace)
+                        pos_bp = bandpass_zero_phase(pos_raw)
+                        pos_scaled = np.tanh((pos_bp / (float(np.std(pos_bp)) + 1e-6)) / 4.0) * 4.0
                     except Exception:
-                        pos = np.zeros(n_frames, dtype=np.float32)
+                        pos_scaled = np.zeros(n_frames, dtype=np.float32)
 
                     offset = roi_i * 4
-                    c28_full[offset + 0, :] = rgb_norm[:, 0]
-                    c28_full[offset + 1, :] = rgb_norm[:, 1]
-                    c28_full[offset + 2, :] = rgb_norm[:, 2]
-                    c28_full[offset + 3, :] = pos
+                    c28_30hz[offset + 0, :] = rgb_scaled[:, 0]
+                    c28_30hz[offset + 1, :] = rgb_scaled[:, 1]
+                    c28_30hz[offset + 2, :] = rgb_scaled[:, 2]
+                    c28_30hz[offset + 3, :] = pos_scaled
 
-                ita = float(data.get("ita_deg", 25.0))
-                age = float(data.get("age", 45.0))
-                spo2 = float(data.get("ground_truth_spo2", 98.0))
-                sbp = float(data.get("ground_truth_sbp", 120.0))
-                dbp = float(data.get("ground_truth_dbp", 80.0))
-                fitz_idx = int(data.get("fitzpatrick_idx", 2))
+                # Real contact PPG wave supervision when available (UBFC-rPPG)
+                if "ppg_wave" in data:
+                    w_raw = resample_1d_or_2d(data["ppg_wave"].astype(np.float32), src_fps=fps, dst_fps=CANONICAL_FS)
+                    if len(w_raw) == n_frames:
+                        w_bp = bandpass_zero_phase(w_raw)
+                        real_wave_30hz = (w_bp / (float(np.std(w_bp)) + 1e-6)).astype(np.float32)
+                        has_real_wave = 1.0
 
-            cond = np.array([
-                ita,
-                80.0,  # Ambient lux
-                fps,
-                age,
-                sbp,
-                dbp,
-                spo2,
-                0.0,   # Occlusion fraction
-            ], dtype=np.float32)
+                ita = float(data["ita_deg"]) if "ita_deg" in data else 15.0
+                age = float(data["age"]) if "age" in data else 45.0
+                spo2 = float(data["ground_truth_spo2"]) if "ground_truth_spo2" in data else 98.0
+                sbp = float(data["ground_truth_sbp"]) if "ground_truth_sbp" in data else 120.0
+                dbp = float(data["ground_truth_dbp"]) if "ground_truth_dbp" in data else 80.0
+                fitz_idx = int(data["fitzpatrick_idx"]) if "fitzpatrick_idx" in data else 2
+
+            # Pad short clips (< 300 frames) via smooth reflection so every recording is evaluated
+            if n_frames < CANONICAL_WINDOW:
+                pad_n = CANONICAL_WINDOW - n_frames
+                c28_30hz = np.pad(c28_30hz, ((0, 0), (0, pad_n)), mode="reflect").astype(np.float32)
+                if real_wave_30hz is not None:
+                    real_wave_30hz = np.pad(real_wave_30hz, (0, pad_n), mode="reflect").astype(np.float32)
+                n_frames = CANONICAL_WINDOW
+
+            if real_wave_30hz is None:
+                real_wave_30hz = c28_30hz[3, :].copy()
+
+            gt_hr_trace = None
+            if "gt_hr_trace" in data:
+                gt_hr_trace = resample_1d_or_2d(
+                    data["gt_hr_trace"].astype(np.float32), src_fps=fps, dst_fps=CANONICAL_FS
+                )
+                if len(gt_hr_trace) < n_frames:
+                    gt_hr_trace = np.pad(gt_hr_trace, (0, n_frames - len(gt_hr_trace)), mode="edge")
+
+            base_cond = np.array(
+                [ita, 85.0, CANONICAL_FS, age, sbp, dbp, spo2, 0.0],
+                dtype=np.float32,
+            )
 
             entry = {
-                "c28_full": torch.from_numpy(c28_full),
-                "cond": torch.from_numpy(cond),
+                "c28_full": c28_30hz,
+                "wave_full": real_wave_30hz,
+                "gt_hr_trace": gt_hr_trace,
+                "has_real_wave": has_real_wave,
+                "cond": base_cond,
                 "gt_pr": gt_pr,
-                "fps": fps,
                 "n_frames": n_frames,
                 "fitz_idx": fitz_idx,
             }
             cls._FILE_CACHE[p_str] = entry
             return entry
         except Exception:
+            cls._FILE_CACHE[p_str] = None
             return None
 
-    def __init__(self, npz_files: List[Path], window_size: int = 150, stride: int = 75):
+    def __init__(
+        self,
+        npz_files: List[Path],
+        window_size: int = CANONICAL_WINDOW,
+        stride: int = 75,
+        augment: bool = False,
+        eval_stress_mode: Optional[str] = None,
+    ):
         self.window_size = window_size
         self.stride = stride
-        self.samples = []
+        self.augment = augment
+        self.eval_stress_mode = eval_stress_mode
+        self.samples: List[Dict[str, Any]] = []
 
         for p in npz_files:
             entry = self.preload_file(p)
             if entry is None:
                 continue
-
             n_frames = entry["n_frames"]
+            if n_frames < self.window_size:
+                continue
             gt_pr = entry["gt_pr"]
             p_str = str(p)
-
             for start in range(0, n_frames - self.window_size + 1, self.stride):
-                self.samples.append({
-                    "file": p_str,
-                    "start": start,
-                    "gt_pr": gt_pr,
-                })
+                win_hr = (
+                    float(np.median(entry["gt_hr_trace"][start : start + self.window_size]))
+                    if entry["gt_hr_trace"] is not None
+                    else gt_pr
+                )
+                if 42.0 <= win_hr <= 180.0:
+                    self.samples.append({"file": p_str, "start": start, "gt_pr": win_hr})
 
     def __len__(self) -> int:
         return len(self.samples)
@@ -174,181 +389,348 @@ class ClinicalNPZDataset(Dataset):
         sample = self.samples[idx]
         entry = self._FILE_CACHE[sample["file"]]
         start = sample["start"]
-        end = start + self.window_size
-        fps = entry["fps"]
+        n_frames = entry["n_frames"]
+        gt_hr = float(sample["gt_pr"])
+        cond = entry["cond"].copy()
+        has_real = float(entry["has_real_wave"])
 
-        c28 = entry["c28_full"][:, start:end]
-        gt_hr = sample["gt_pr"]
-        t = np.linspace(0, self.window_size / fps, self.window_size)
-        f0 = gt_hr / 60.0
-        gt_wave = (np.sin(2.0 * np.pi * f0 * t) + 0.3 * np.sin(4.0 * np.pi * f0 * t)).astype(np.float32)
+        rng = np.random.default_rng() if self.augment else np.random.default_rng(idx + 17)
+
+        # Discontinuity-free temporal SPEED_AUG during training (0.85x .. 1.20x)
+        if self.augment and rng.random() < 0.50:
+            speed = float(rng.uniform(0.85, 1.20))
+            src_len = max(120, int(round(self.window_size * speed)))
+            if start + src_len > n_frames:
+                src_start = max(0, n_frames - src_len)
+                src_len = n_frames - src_start
+            else:
+                src_start = start
+            eff_speed = src_len / float(self.window_size)
+            new_hr = gt_hr * eff_speed
+            if 44.0 <= new_hr <= 176.0 and src_len >= 120:
+                c28 = fast_interp_2d(entry["c28_full"][:, src_start : src_start + src_len], self.window_size)
+                wave_win = fast_interp_2d(
+                    entry["wave_full"][None, src_start : src_start + src_len], self.window_size
+                )[0]
+                gt_hr = new_hr
+            else:
+                c28 = entry["c28_full"][:, start : start + self.window_size].copy()
+                wave_win = entry["wave_full"][start : start + self.window_size].copy()
+        else:
+            c28 = entry["c28_full"][:, start : start + self.window_size].copy()
+            wave_win = entry["wave_full"][start : start + self.window_size].copy()
+
+        # Re-normalize window waveform cleanly
+        wave_win = (wave_win - np.mean(wave_win)) / (float(np.std(wave_win)) + 1e-6)
+
+        if self.augment or self.eval_stress_mode is not None:
+            c28, cond, head_vel = apply_unit_stress(c28, cond, rng, mode=self.eval_stress_mode)
+        else:
+            head_vel = np.zeros(self.window_size, dtype=np.float32)
 
         return {
-            "c28": c28,
-            "cond": entry["cond"],
-            "gt_wave": torch.from_numpy(gt_wave),
+            "c28": torch.from_numpy(c28),
+            "cond": torch.from_numpy(cond),
+            "gt_wave": torch.from_numpy(wave_win.astype(np.float32)),
             "gt_hr": torch.tensor(gt_hr, dtype=torch.float32),
-            "head_vel": torch.zeros(self.window_size, dtype=torch.float32),
+            "head_vel": torch.from_numpy(head_vel),
             "fitz_idx": torch.tensor(entry["fitz_idx"], dtype=torch.long),
+            "has_real_wave": torch.tensor(has_real, dtype=torch.float32),
         }
 
 
-def run_training_loop(
-    epochs: int = 15,
-    batch_size: int = 8,
-    lr: float = 1e-4,
-    device_str: str = "cuda" if torch.cuda.is_available() else "cpu",
-):
-    device = torch.device(device_str)
-    print(f"=== INITIALIZING CLINICAL TRAINING ENGINE ON {device} ===")
+def _split_groups_by_subject(paths: List[Path], val_frac: float = 0.20, seed: int = 42) -> Tuple[List[Path], List[Path]]:
+    groups: Dict[str, List[Path]] = {}
+    for p in paths:
+        groups.setdefault(get_subject_group_id(p), []).append(p)
+    keys = sorted(groups.keys())
+    if not keys:
+        return [], []
+    rng = np.random.default_rng(seed)
+    perm = rng.permutation(len(keys))
+    n_val = max(1, int(val_frac * len(keys)))
+    val_keys = set(keys[i] for i in perm[:n_val])
+    tr, va = [], []
+    for k, ps in groups.items():
+        (va if k in val_keys else tr).extend(ps)
+    return sorted(tr), sorted(va)
 
-    organizer_dir = Path(ROOT) / "data" / "cached_features" / "organizer"
-    ckpt_dir = Path(ROOT) / "models" / "checkpoints"
-    ckpt_dir.mkdir(parents=True, exist_ok=True)
-    best_ckpt_path = ckpt_dir / "omniphys_clinical_best.pt"
-    backup_ckpt_path = ckpt_dir / "omniphys_clinical_best_12ep_backup.pt"
-    final_ckpt_path = ckpt_dir / "omniphys_clinical_final.pt"
-    status_file = ckpt_dir / "clinical_training_status.json"
 
-    # Backup previous best checkpoint if it exists
-    if best_ckpt_path.exists() and not backup_ckpt_path.exists():
-        import shutil
-        shutil.copy2(str(best_ckpt_path), str(backup_ckpt_path))
-        print(f"Backed up previous 12-epoch best checkpoint to {backup_ckpt_path.name}")
+def collect_quality_real_recordings(include_ubfc: bool = True) -> Tuple[List[Path], List[Path]]:
+    """
+    Collect verified real camera recordings (Sri Ramachandra Hospital + rppg_biases
+    + optionally UBFC-rPPG), split 80/20 strictly by base subject ID per cohort.
+    """
+    org_files = sorted(list((ROOT / "data" / "cached_features" / "organizer").glob("*.npz")))
+    bias_files = sorted([p for p in (ROOT / "data" / "cached_features").glob("video*_*.npz")])
+    tr_c, va_c = _split_groups_by_subject(org_files + bias_files, val_frac=0.20, seed=42)
 
-    init_ckpt = best_ckpt_path if best_ckpt_path.exists() else (ckpt_dir / "omniphys_best.pt")
-    if init_ckpt.exists():
-        print(f"Loading weights from {init_ckpt.name}...")
-        model = OmniPhysNet.from_pretrained(str(init_ckpt), device=device_str, in_channels=28, cond_dim=8, latent_dim=64, ssm_state_dim=16)
-    else:
-        model = OmniPhysNet(in_channels=28, cond_dim=8, latent_dim=64, ssm_state_dim=16).to(device)
+    if include_ubfc:
+        ubfc_files = sorted(list((ROOT / "data" / "cached_features" / "ubfc").glob("*.npz")))
+        if ubfc_files:
+            tr_u, va_u = _split_groups_by_subject(ubfc_files, val_frac=0.20, seed=42)
+            return sorted(tr_c + tr_u), sorted(va_c + va_u)
 
-    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs, eta_min=1e-6)
-    criterion = OmniPhysComprehensiveLoss()
+    return tr_c, va_c
 
-    best_val_mae = 11.94
-    if status_file.exists():
-        try:
-            prev_status = json.loads(status_file.read_text())
-            best_val_mae = float(prev_status.get("best_val_mae", 11.94))
-        except Exception:
-            pass
-    print(f"Initial benchmark target to beat: Best Val MAE = {best_val_mae:.2f} BPM")
 
-    for epoch in range(1, epochs + 1):
-        # Scan for all currently available cached clinical .npz files
-        all_npz = sorted(list(organizer_dir.glob("*.npz")))
-        if len(all_npz) < 2:
-            print(f"[Epoch {epoch}/{epochs}] Waiting for cached clinical recordings (found {len(all_npz)})...")
-            status = {
-                "epoch": epoch,
-                "total_epochs": epochs,
-                "status": "waiting_for_data",
-                "cached_files": len(all_npz),
-                "timestamp": time.time(),
-            }
-            with open(status_file, "w") as f:
-                json.dump(status, f, indent=2)
-            time.sleep(10)
-            continue
+def evaluate_fused_mae(model: OmniPhysNet, loader: Optional[DataLoader], device: torch.device) -> float:
+    if loader is None or len(loader.dataset) == 0:
+        return 0.0
+    model.eval()
+    err_sum = 0.0
+    count = 0
+    with torch.no_grad():
+        for batch in loader:
+            c28 = batch["c28"].to(device)
+            cond = batch["cond"].to(device)
+            gt_hr = batch["gt_hr"].to(device)
+            out = model(c28, cond=cond)
+            err_sum += float(torch.sum(torch.abs(out["hr"]["fused"] - gt_hr)).item())
+            count += len(gt_hr)
+    return err_sum / max(1, count)
 
-        # Split 80% train, 20% val deterministically
-        np.random.seed(42)
-        shuffled = np.random.permutation(all_npz)
-        n_val = max(1, int(0.2 * len(shuffled)))
-        val_files = list(shuffled[:n_val])
-        train_files = list(shuffled[n_val:])
 
-        train_ds = ClinicalNPZDataset(train_files, window_size=150, stride=50)
-        val_ds = ClinicalNPZDataset(val_files, window_size=150, stride=75)
+def _train_phase(
+    model: OmniPhysNet,
+    train_loader: DataLoader,
+    val_loaders: Dict[str, Optional[DataLoader]],
+    criterion: OmniPhysComprehensiveLoss,
+    device: torch.device,
+    lr: float,
+    max_epochs: int,
+    patience: int,
+    best_comp: float,
+    ckpt_paths: List[Path],
+    status_file: Path,
+    phase_name: str,
+    epoch_offset: int = 0,
+    total_budget: int = 140,
+) -> Tuple[float, int]:
+    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=2e-4)
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max_epochs, eta_min=lr * 0.03)
+    no_improve = 0
+    ep_executed = 0
 
-        if len(train_ds) == 0:
-            time.sleep(5)
-            continue
-
-        train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, drop_last=True)
-        val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False)
-
+    for ep in range(1, max_epochs + 1):
+        ep_executed = ep
+        global_ep = epoch_offset + ep
         model.train()
-        train_loss = 0.0
-        train_batches = 0
+        total_loss = 0.0
+        n_batches = 0
 
-        for b_idx, batch in enumerate(train_loader):
+        for batch in train_loader:
             c28 = batch["c28"].to(device)
             cond = batch["cond"].to(device)
             gt_wave = batch["gt_wave"].to(device)
             gt_hr = batch["gt_hr"].to(device)
             head_vel = batch["head_vel"].to(device)
             fitz_idx = batch["fitz_idx"].to(device)
+            has_real = batch["has_real_wave"].to(device)
 
             optimizer.zero_grad()
-            out = model(c28, cond=cond)
-
-            loss_dict = criterion(out, gt_wave=gt_wave, gt_hr=gt_hr, head_vel=head_vel, strata=fitz_idx)
+            preds = model(c28, cond=cond)
+            loss_dict = criterion(
+                preds,
+                gt_wave=gt_wave,
+                gt_hr=gt_hr,
+                head_vel=head_vel,
+                strata=fitz_idx,
+                has_real_wave=has_real,
+            )
             loss = loss_dict["loss_total"]
             loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=2.0)
             optimizer.step()
 
-            train_loss += float(loss.item())
-            train_batches += 1
+            total_loss += float(loss.item())
+            n_batches += 1
 
-            if (b_idx + 1) % 20 == 0 or (b_idx + 1) == len(train_loader):
-                print(f"  [Epoch {epoch:02d}/{epochs:02d}] Batch {b_idx+1:02d}/{len(train_loader):02d} - loss: {loss.item():.4f}", flush=True)
-
-        avg_train_loss = train_loss / max(1, train_batches)
-
-        # Validation
-        model.eval()
-        val_mae_sum = 0.0
-        val_samples_count = 0
-
-        with torch.no_grad():
-            for batch in val_loader:
-                c28 = batch["c28"].to(device)
-                cond = batch["cond"].to(device)
-                gt_hr = batch["gt_hr"].to(device)
-
-                out = model(c28, cond=cond)
-                pred_hr = out["hr"]["pred"]
-                err = torch.abs(pred_hr - gt_hr)
-                val_mae_sum += float(torch.sum(err).item())
-                val_samples_count += len(gt_hr)
-
-        val_mae = val_mae_sum / max(1, val_samples_count)
         scheduler.step()
+        avg_loss = total_loss / max(1, n_batches)
 
-        is_best = val_mae < best_val_mae
-        if is_best:
-            best_val_mae = val_mae
-            torch.save(model.state_dict(), str(best_ckpt_path))
+        m_clean = evaluate_fused_mae(model, val_loaders["clean"], device)
+        m_c1 = evaluate_fused_mae(model, val_loaders["c1"], device)
+        m_c5 = evaluate_fused_mae(model, val_loaders["c5"], device)
+        m_c7 = evaluate_fused_mae(model, val_loaders["c7"], device)
+        m_ubfc = evaluate_fused_mae(model, val_loaders["ubfc"], device)
+        m_comp = 0.40 * m_clean + 0.20 * m_c1 + 0.20 * m_c5 + 0.20 * m_c7
 
-        status_info = {
-            "epoch": epoch,
-            "total_epochs": epochs,
-            "train_loss": round(avg_train_loss, 4),
-            "val_mae": round(val_mae, 2),
-            "best_val_mae": round(best_val_mae, 2),
-            "total_clinical_subjects": len(all_npz),
-            "train_windows": len(train_ds),
-            "val_windows": len(val_ds),
-            "is_best": is_best,
+        improved = m_comp < best_comp - 1e-4
+        if improved:
+            best_comp = m_comp
+            no_improve = 0
+            payload = {
+                "model_state_dict": model.state_dict(),
+                "epoch": global_ep,
+                "phase": phase_name,
+                "val_clean_mae": round(m_clean, 4),
+                "val_c1_mae": round(m_c1, 4),
+                "val_c5_mae": round(m_c5, 4),
+                "val_c7_mae": round(m_c7, 4),
+                "val_ubfc_mae": round(m_ubfc, 4),
+                "composite_val_mae": round(m_comp, 4),
+            }
+            for cp in ckpt_paths:
+                torch.save(payload, str(cp))
+            mark = "★ BEST"
+        else:
+            no_improve += 1
+            mark = f"wait {no_improve}/{patience}"
+
+        print(
+            f"[{phase_name} Ep {ep:02d}/{max_epochs}] Loss={avg_loss:.4f} | "
+            f"Clin Clean={m_clean:.2f} C1={m_c1:.2f} C5={m_c5:.2f} C7={m_c7:.2f} Comp={m_comp:.2f} | "
+            f"UBFC={m_ubfc:.2f} | {mark}",
+            flush=True,
+        )
+
+        status_data = {
+            "phase": phase_name,
+            "epoch": global_ep,
+            "total_epochs": total_budget,
+            "train_loss": round(avg_loss, 4),
+            "val_clean_mae": round(m_clean, 2),
+            "val_c1_mae": round(m_c1, 2),
+            "val_c5_mae": round(m_c5, 2),
+            "val_c7_mae": round(m_c7, 2),
+            "val_ubfc_mae": round(m_ubfc, 2),
+            "composite_val_mae": round(m_comp, 2),
+            "best_composite_mae": round(best_comp, 2),
+            "is_best": bool(improved),
             "timestamp": time.time(),
         }
+        tmp_status = status_file.with_suffix(".tmp")
+        with open(tmp_status, "w", encoding="utf-8") as f:
+            json.dump(status_data, f, indent=2)
+        os.replace(tmp_status, status_file)
 
-        with open(status_file, "w") as f:
-            json.dump(status_info, f, indent=2)
+        if no_improve >= patience:
+            print(f"[{phase_name}] Early stopping after {ep} epochs (no improvement for {patience} epochs).", flush=True)
+            break
 
-        star = " ★ BEST" if is_best else ""
-        print(f"==> [Epoch {epoch:02d}/{epochs:02d}] Train Loss: {avg_train_loss:.4f} | Val MAE: {val_mae:.2f} BPM (Best: {best_val_mae:.2f}){star} | Clinical Files: {len(all_npz)}", flush=True)
+    return best_comp, ep_executed
 
-    # Save final model state
-    torch.save(model.state_dict(), str(final_ckpt_path))
-    print(f"\n=== CLINICAL FINE-TUNING FINISHED | BEST VAL MAE: {best_val_mae:.2f} BPM ===", flush=True)
-    print(f"Saved best checkpoint to: {best_ckpt_path}", flush=True)
-    print(f"Saved final checkpoint to: {final_ckpt_path}", flush=True)
+
+def run_training_loop(
+    epochs: int = 100,
+    polish_epochs: int = 40,
+    batch_size: int = 64,
+    lr: float = 3e-4,
+    patience: int = 25,
+    device_str: str = "cuda" if torch.cuda.is_available() else "cpu",
+):
+    device = torch.device(device_str)
+    print(f"=== INITIALIZING RANK-1 OMNIPHYS V2 TRAINING ON {device} ===", flush=True)
+
+    ckpt_dir = ROOT / "models" / "checkpoints"
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+    v2_ckpt_path = ckpt_dir / "omniphys_v2_rank1_best.pt"
+    quality_ckpt_path = ckpt_dir / "omniphys_round1_quality_best.pt"
+    cont_ckpt_path = ckpt_dir / "omniphys_continuous_best.pt"
+    status_file = ckpt_dir / "clinical_training_status.json"
+
+    if v2_ckpt_path.exists():
+        model = OmniPhysNet.from_pretrained(
+            str(v2_ckpt_path), device=device_str, in_channels=28, cond_dim=8, latent_dim=64, ssm_state_dim=16
+        )
+    else:
+        print("[OmniPhysNet v2] Fresh unbiased initialization for 10s bandpassed RGB-POS + Spectral-Zone architecture.", flush=True)
+        model = OmniPhysNet(in_channels=28, cond_dim=8, latent_dim=64, ssm_state_dim=16).to(device)
+
+    tr_files, va_files = collect_quality_real_recordings(include_ubfc=True)
+    clin_va = [p for p in va_files if "ubfc" not in p.parts]
+    ubfc_va = [p for p in va_files if "ubfc" in p.parts]
+    print(
+        f"Patient-Disjoint Real Cohort: {len(tr_files)} train | "
+        f"{len(clin_va)} unseen clinical val | {len(ubfc_va)} unseen UBFC val recordings",
+        flush=True,
+    )
+
+    train_ds = ClinicalNPZDataset(tr_files, window_size=CANONICAL_WINDOW, stride=60, augment=True)
+    val_clean_ds = ClinicalNPZDataset(clin_va, window_size=CANONICAL_WINDOW, stride=75, augment=False)
+    val_c1_ds = ClinicalNPZDataset(clin_va, window_size=CANONICAL_WINDOW, stride=75, augment=False, eval_stress_mode="C1")
+    val_c5_ds = ClinicalNPZDataset(clin_va, window_size=CANONICAL_WINDOW, stride=75, augment=False, eval_stress_mode="C5")
+    val_c7_ds = ClinicalNPZDataset(clin_va, window_size=CANONICAL_WINDOW, stride=75, augment=False, eval_stress_mode="C7")
+    val_ubfc_ds = ClinicalNPZDataset(ubfc_va, window_size=CANONICAL_WINDOW, stride=75, augment=False) if ubfc_va else None
+
+    print(
+        f"10s (300-fr) Windows -> Train: {len(train_ds)} | Clinical Val: {len(val_clean_ds)} | "
+        f"UBFC Val: {len(val_ubfc_ds) if val_ubfc_ds else 0}",
+        flush=True,
+    )
+
+    # Inverse square-root cohort balancing so shorter rppg_biases clips stay well-represented
+    dom_tags = ["ubfc" if "ubfc" in s["file"] else ("org" if "organizer" in s["file"] else "bias") for s in train_ds.samples]
+    counts = {d: max(1, dom_tags.count(d)) for d in ("org", "ubfc", "bias")}
+    sample_weights = torch.tensor([1.0 / (counts[d] ** 0.5) for d in dom_tags], dtype=torch.double)
+    sampler = torch.utils.data.WeightedRandomSampler(sample_weights, num_samples=len(train_ds), replacement=True)
+    train_loader = DataLoader(train_ds, batch_size=batch_size, sampler=sampler, drop_last=True, num_workers=0)
+    val_loaders = {
+        "clean": DataLoader(val_clean_ds, batch_size=128, shuffle=False, num_workers=0),
+        "c1": DataLoader(val_c1_ds, batch_size=128, shuffle=False, num_workers=0),
+        "c5": DataLoader(val_c5_ds, batch_size=128, shuffle=False, num_workers=0),
+        "c7": DataLoader(val_c7_ds, batch_size=128, shuffle=False, num_workers=0),
+        "ubfc": DataLoader(val_ubfc_ds, batch_size=128, shuffle=False, num_workers=0) if val_ubfc_ds else None,
+    }
+
+    b_clean = evaluate_fused_mae(model, val_loaders["clean"], device)
+    b_c1 = evaluate_fused_mae(model, val_loaders["c1"], device)
+    b_c5 = evaluate_fused_mae(model, val_loaders["c5"], device)
+    b_c7 = evaluate_fused_mae(model, val_loaders["c7"], device)
+    b_ubfc = evaluate_fused_mae(model, val_loaders["ubfc"], device)
+    print(
+        f"[Pre-Train v2 Baseline] Clin Clean={b_clean:.2f} | C1={b_c1:.2f} | "
+        f"C5={b_c5:.2f} | C7={b_c7:.2f} | UBFC={b_ubfc:.2f} BPM",
+        flush=True,
+    )
+
+    criterion = OmniPhysComprehensiveLoss(fs=CANONICAL_FS).to(device)
+    ckpt_targets = [v2_ckpt_path, quality_ckpt_path, cont_ckpt_path]
+
+    # Stage 1: Main Convergence Phase
+    best_comp = 1e9
+    best_comp, used_ep = _train_phase(
+        model=model,
+        train_loader=train_loader,
+        val_loaders=val_loaders,
+        criterion=criterion,
+        device=device,
+        lr=lr,
+        max_epochs=epochs,
+        patience=patience,
+        best_comp=best_comp,
+        ckpt_paths=ckpt_targets,
+        status_file=status_file,
+        phase_name="Stage1-Main",
+        epoch_offset=0,
+        total_budget=epochs + polish_epochs,
+    )
+
+    # Stage 2: Lower-LR Convergence Polishing from Best Checkpoint
+    if polish_epochs > 0 and v2_ckpt_path.exists():
+        print(f"--- Reloading Best Stage-1 Weights (Comp={best_comp:.2f}) for Stage-2 Polish ---", flush=True)
+        ck = torch.load(str(v2_ckpt_path), map_location=device_str, weights_only=True)
+        model.load_state_dict(ck["model_state_dict"], strict=True)
+        best_comp, _ = _train_phase(
+            model=model,
+            train_loader=train_loader,
+            val_loaders=val_loaders,
+            criterion=criterion,
+            device=device,
+            lr=lr * 0.20,
+            max_epochs=polish_epochs,
+            patience=max(12, patience - 5),
+            best_comp=best_comp,
+            ckpt_paths=ckpt_targets,
+            status_file=status_file,
+            phase_name="Stage2-Polish",
+            epoch_offset=used_ep,
+            total_budget=used_ep + polish_epochs,
+        )
+
+    print(f"=== RANK-1 TRAINING COMPLETE! Best Clinical Composite Val MAE: {best_comp:.2f} BPM ===", flush=True)
 
 
 if __name__ == "__main__":
-    run_training_loop(epochs=50, batch_size=32, lr=5e-5)
+    run_training_loop()

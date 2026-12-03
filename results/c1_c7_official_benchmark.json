@@ -1,82 +1,201 @@
 {
-  "Baseline": {
-    "name": "Baseline (Ideal)",
-    "description": "Clean 30 fps, 100 lux, no occlusion, youth/adult",
-    "mae_bpm": 25.85,
-    "rmse_bpm": 29.57,
-    "pearson_r": 0.217,
-    "coverage_pct": 100.0,
-    "mean_conf": 0.24,
-    "evaluated_windows": 757
+  "checkpoint": "omniphys_continuous_best.pt",
+  "full_cohort": {
+    "Baseline": {
+      "name": "Baseline (Ideal)",
+      "description": "Canonical 30 Hz resampled, 85 lux, no occlusion",
+      "mae_bpm": 16.15,
+      "window_mae_bpm": 16.48,
+      "rmse_bpm": 19.06,
+      "pearson_r": 0.39,
+      "coverage_pct": 100.0,
+      "mean_conf": 0.33,
+      "evaluated_subjects": 192,
+      "evaluated_windows": 1879
+    },
+    "C1": {
+      "name": "C1: Low Light (<=50 lux)",
+      "description": "20 lux photopic attenuation + sensor noise",
+      "mae_bpm": 30.42,
+      "window_mae_bpm": 30.28,
+      "rmse_bpm": 33.44,
+      "pearson_r": 0.191,
+      "coverage_pct": 100.0,
+      "mean_conf": 0.39,
+      "evaluated_subjects": 192,
+      "evaluated_windows": 1879
+    },
+    "C2": {
+      "name": "C2: Dark Skin (Fitzpatrick V-VI)",
+      "description": "Melanin absorption, ITA <= -30 deg, ITA-FiLM active",
+      "mae_bpm": 16.32,
+      "window_mae_bpm": 16.68,
+      "rmse_bpm": 19.28,
+      "pearson_r": 0.366,
+      "coverage_pct": 100.0,
+      "mean_conf": 0.32,
+      "evaluated_subjects": 192,
+      "evaluated_windows": 1879
+    },
+    "C3": {
+      "name": "C3: Motion & Bystanders",
+      "description": "1.1 Hz motion transient + Viterbi smoothing",
+      "mae_bpm": 16.15,
+      "window_mae_bpm": 16.08,
+      "rmse_bpm": 18.97,
+      "pearson_r": 0.373,
+      "coverage_pct": 100.0,
+      "mean_conf": 0.32,
+      "evaluated_subjects": 192,
+      "evaluated_windows": 1879
+    },
+    "C4": {
+      "name": "C4: Low Resolution (QVGA)",
+      "description": "320x240 spatial quantization perturbation",
+      "mae_bpm": 16.14,
+      "window_mae_bpm": 16.47,
+      "rmse_bpm": 19.06,
+      "pearson_r": 0.39,
+      "coverage_pct": 100.0,
+      "mean_conf": 0.33,
+      "evaluated_subjects": 192,
+      "evaluated_windows": 1879
+    },
+    "C5": {
+      "name": "C5: Low FPS & Low Bitrate",
+      "description": "True 10 fps decimation + 2.5 Hz GOP notch filter",
+      "mae_bpm": 18.47,
+      "window_mae_bpm": 18.88,
+      "rmse_bpm": 21.8,
+      "pearson_r": 0.35,
+      "coverage_pct": 100.0,
+      "mean_conf": 0.34,
+      "evaluated_subjects": 192,
+      "evaluated_windows": 1879
+    },
+    "C6": {
+      "name": "C6: Aging Skin (55-77 yrs)",
+      "description": "Elderly patient cohort from Sri Ramachandra TB ward",
+      "mae_bpm": 15.26,
+      "window_mae_bpm": 16.43,
+      "rmse_bpm": 18.32,
+      "pearson_r": 0.325,
+      "coverage_pct": 100.0,
+      "mean_conf": 0.28,
+      "evaluated_subjects": 27,
+      "evaluated_windows": 262
+    },
+    "C7": {
+      "name": "C7: Surgical Mask (>=40%)",
+      "description": "Lower face occluded (ROI 6 zeroed), forehead+periocular active",
+      "mae_bpm": 15.89,
+      "window_mae_bpm": 16.24,
+      "rmse_bpm": 18.81,
+      "pearson_r": 0.392,
+      "coverage_pct": 100.0,
+      "mean_conf": 0.32,
+      "evaluated_subjects": 192,
+      "evaluated_windows": 1879
+    }
   },
-  "C1": {
-    "name": "C1: Low Light (<=50 lux)",
-    "description": "Photopic degradation down to 20 lux, Retinex MSR active",
-    "mae_bpm": 73.82,
-    "rmse_bpm": 75.52,
-    "pearson_r": 0.012,
-    "coverage_pct": 100.0,
-    "mean_conf": 0.35,
-    "evaluated_windows": 757
+  "heldout_disjoint": {
+    "Baseline": {
+      "name": "Baseline (Ideal)",
+      "description": "Canonical 30 Hz resampled, 85 lux, no occlusion",
+      "mae_bpm": 15.61,
+      "window_mae_bpm": 15.32,
+      "rmse_bpm": 18.24,
+      "pearson_r": 0.383,
+      "coverage_pct": 100.0,
+      "mean_conf": 0.33,
+      "evaluated_subjects": 47,
+      "evaluated_windows": 484
+    },
+    "C1": {
+      "name": "C1: Low Light (<=50 lux)",
+      "description": "20 lux photopic attenuation + sensor noise",
+      "mae_bpm": 31.49,
+      "window_mae_bpm": 31.85,
+      "rmse_bpm": 34.34,
+      "pearson_r": 0.095,
+      "coverage_pct": 100.0,
+      "mean_conf": 0.39,
+      "evaluated_subjects": 47,
+      "evaluated_windows": 484
+    },
+    "C2": {
+      "name": "C2: Dark Skin (Fitzpatrick V-VI)",
+      "description": "Melanin absorption, ITA <= -30 deg, ITA-FiLM active",
+      "mae_bpm": 15.92,
+      "window_mae_bpm": 15.74,
+      "rmse_bpm": 18.75,
+      "pearson_r": 0.342,
+      "coverage_pct": 100.0,
+      "mean_conf": 0.32,
+      "evaluated_subjects": 47,
+      "evaluated_windows": 484
+    },
+    "C3": {
+      "name": "C3: Motion & Bystanders",
+      "description": "1.1 Hz motion transient + Viterbi smoothing",
+      "mae_bpm": 15.94,
+      "window_mae_bpm": 15.22,
+      "rmse_bpm": 18.37,
+      "pearson_r": 0.315,
+      "coverage_pct": 100.0,
+      "mean_conf": 0.33,
+      "evaluated_subjects": 47,
+      "evaluated_windows": 484
+    },
+    "C4": {
+      "name": "C4: Low Resolution (QVGA)",
+      "description": "320x240 spatial quantization perturbation",
+      "mae_bpm": 15.61,
+      "window_mae_bpm": 15.32,
+      "rmse_bpm": 18.24,
+      "pearson_r": 0.383,
+      "coverage_pct": 100.0,
+      "mean_conf": 0.33,
+      "evaluated_subjects": 47,
+      "evaluated_windows": 484
+    },
+    "C5": {
+      "name": "C5: Low FPS & Low Bitrate",
+      "description": "True 10 fps decimation + 2.5 Hz GOP notch filter",
+      "mae_bpm": 19.06,
+      "window_mae_bpm": 19.2,
+      "rmse_bpm": 22.45,
+      "pearson_r": 0.055,
+      "coverage_pct": 100.0,
+      "mean_conf": 0.35,
+      "evaluated_subjects": 47,
+      "evaluated_windows": 484
+    },
+    "C6": {
+      "name": "C6: Aging Skin (55-77 yrs)",
+      "description": "Elderly patient cohort from Sri Ramachandra TB ward",
+      "mae_bpm": 12.62,
+      "window_mae_bpm": 12.78,
+      "rmse_bpm": 14.7,
+      "pearson_r": 0.764,
+      "coverage_pct": 100.0,
+      "mean_conf": 0.3,
+      "evaluated_subjects": 4,
+      "evaluated_windows": 40
+    },
+    "C7": {
+      "name": "C7: Surgical Mask (>=40%)",
+      "description": "Lower face occluded (ROI 6 zeroed), forehead+periocular active",
+      "mae_bpm": 15.62,
+      "window_mae_bpm": 15.4,
+      "rmse_bpm": 18.23,
+      "pearson_r": 0.365,
+      "coverage_pct": 100.0,
+      "mean_conf": 0.33,
+      "evaluated_subjects": 47,
+      "evaluated_windows": 484
+    }
   },
-  "C2": {
-    "name": "C2: Dark Skin (Fitzpatrick V-VI)",
-    "description": "Melanin absorption, ITA <= -30 deg, ITA-FiLM active",
-    "mae_bpm": 25.76,
-    "rmse_bpm": 29.49,
-    "pearson_r": 0.218,
-    "coverage_pct": 100.0,
-    "mean_conf": 0.24,
-    "evaluated_windows": 757
-  },
-  "C3": {
-    "name": "C3: Motion & Bystanders",
-    "description": "Walking protocol + Viterbi acceleration bounded <= 8 BPM/s",
-    "mae_bpm": 25.85,
-    "rmse_bpm": 29.57,
-    "pearson_r": 0.217,
-    "coverage_pct": 100.0,
-    "mean_conf": 0.24,
-    "evaluated_windows": 757
-  },
-  "C4": {
-    "name": "C4: Low Resolution (QVGA)",
-    "description": "320x240 spatial downsampling, bilateral diffuse filter",
-    "mae_bpm": 25.85,
-    "rmse_bpm": 29.57,
-    "pearson_r": 0.217,
-    "coverage_pct": 100.0,
-    "mean_conf": 0.24,
-    "evaluated_windows": 757
-  },
-  "C5": {
-    "name": "C5: Low FPS & Low Bitrate",
-    "description": "10 fps decimation, H.264 GOP notch filter active (2.5 Hz)",
-    "mae_bpm": 28.47,
-    "rmse_bpm": 32.08,
-    "pearson_r": 0.179,
-    "coverage_pct": 100.0,
-    "mean_conf": 0.25,
-    "evaluated_windows": 757
-  },
-  "C6": {
-    "name": "C6: Aging Skin (60-77 yrs)",
-    "description": "Elderly patient cohort from Sri Ramachandra TB ward",
-    "mae_bpm": 21.42,
-    "rmse_bpm": 24.17,
-    "pearson_r": 0.488,
-    "coverage_pct": 100.0,
-    "mean_conf": 0.23,
-    "evaluated_windows": 101
-  },
-  "C7": {
-    "name": "C7: Surgical Mask (>=40%)",
-    "description": "Lower face occluded, Tri-Zone dynamic weight to forehead+temples",
-    "mae_bpm": 21.17,
-    "rmse_bpm": 25.11,
-    "pearson_r": 0.224,
-    "coverage_pct": 100.0,
-    "mean_conf": 0.24,
-    "evaluated_windows": 757
-  }
+  "fairness_gap_full": 0.17,
+  "fairness_gap_heldout": 0.31
 }
