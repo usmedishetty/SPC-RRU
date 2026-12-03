@@ -165,9 +165,11 @@ def _render_opencv_hud_frame(
 
 def _load_models(device: torch.device) -> List[OmniPhysNet]:
     ckpt_dir = ROOT / "models" / "checkpoints"
-    folds = sorted(ckpt_dir.glob("omniphys_v2_fold*.pt"))
+    v3_folds = sorted(ckpt_dir.glob("omniphys_v3_fold*.pt"))
+    v2_folds = sorted(ckpt_dir.glob("omniphys_v2_fold*.pt"))
+    folds = v3_folds if v3_folds else v2_folds
     if not folds:
-        folds = [c for c in [ckpt_dir / "omniphys_v2_rank1_best.pt", ckpt_dir / "omniphys_round1_quality_best.pt"] if c.exists()][:1]
+        folds = [c for c in [ckpt_dir / "omniphys_v3_rank1_best.pt", ckpt_dir / "omniphys_v2_rank1_best.pt", ckpt_dir / "omniphys_round1_quality_best.pt"] if c.exists()][:1]
     out = []
     for ck in folds:
         m = OmniPhysNet.from_pretrained(str(ck), device=str(device))

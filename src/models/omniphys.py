@@ -107,14 +107,17 @@ class CrossZoneVascularEncoder(nn.Module):
         out_dim: int = 64,
         cond_dim: int = 32,
         n_bins: int = 71,
+        use_cm_chrom: bool = False,
     ):
         super().__init__()
         self.n_zones = n_zones
         self.ch_per_zone = ch_per_zone
         self.zone_dim = zone_dim
+        self.use_cm_chrom = bool(use_cm_chrom)
+        eff_in_ch = ch_per_zone + 4 if self.use_cm_chrom else ch_per_zone
 
         # Shared multi-scale temporal stem across all 7 zones
-        self.z_conv1 = nn.Conv1d(ch_per_zone, zone_dim, kernel_size=5, padding=2)
+        self.z_conv1 = nn.Conv1d(eff_in_ch, zone_dim, kernel_size=5, padding=2)
         self.z_norm1 = nn.GroupNorm(4, zone_dim)
         self.z_conv2 = nn.Conv1d(zone_dim, zone_dim, kernel_size=7, padding=6, dilation=2)
         self.z_norm2 = nn.GroupNorm(4, zone_dim)
@@ -165,8 +168,24 @@ class CrossZoneVascularEncoder(nn.Module):
         xz = xz.view(B, self.n_zones, self.ch_per_zone, T)
         xz = xz - xz.mean(dim=-1, keepdim=True)
 
+        # Dynamically append CHROM (de Haan 2013) + common-mode motion-nulled RGB if v3 enabled
+        if self.use_cm_chrom:
+            r, g, b = xz[:, :, 0, :], xz[:, :, 1, :], xz[:, :, 2, :]
+            xs = 3.0 * r - 2.0 * g
+            ys = 1.5 * r + g - 1.5 * b
+            alpha = (torch.std(xs, dim=-1, keepdim=True) / (torch.std(ys, dim=-1, keepdim=True) + 1e-4)).clamp(0.1, 10.0)
+            chrom_raw = xs - alpha * ys
+            chrom_raw = chrom_raw - chrom_raw.mean(dim=-1, keepdim=True)
+            chrom_ch = chrom_raw / (torch.std(chrom_raw, dim=-1, keepdim=True) + 1e-4)
+            x_cm = torch.median(xz[:, :, :3, :], dim=1, keepdim=True).values
+            delta_rgb = xz[:, :, :3, :] - x_cm
+            xz_feat = torch.cat([xz, chrom_ch.unsqueeze(2), delta_rgb], dim=2)
+        else:
+            chrom_ch = None
+            xz_feat = xz
+
         # Shared temporal zone encoding
-        z_flat = xz.reshape(B * self.n_zones, self.ch_per_zone, T)
+        z_flat = xz_feat.reshape(B * self.n_zones, xz_feat.shape[2], T)
         h = F.gelu(self.z_norm1(self.z_conv1(z_flat)))
         h2 = F.gelu(self.z_norm2(self.z_conv2(h)))
         h = h + h2
@@ -225,9 +244,17 @@ class CrossZoneVascularEncoder(nn.Module):
         attended_grn_spec = torch.log(
             (zone_weights.unsqueeze(-1) * zone_prob_grn).sum(dim=1).clamp(min=1e-7)
         )
-        # Stack [attended_pos, attended_grn, max_zone_pos] -> [B, 3, 71]
+        # Stack [attended_pos, attended_grn, max_zone_pos (+ attended_chrom in v3)]
         max_pos_spec = zone_log_psd_pos.amax(dim=1)
-        zone_spectra = torch.stack([attended_pos_spec, attended_grn_spec, max_pos_spec], dim=1)
+        spec_list = [attended_pos_spec, attended_grn_spec, max_pos_spec]
+        if self.use_cm_chrom and chrom_ch is not None:
+            zone_log_psd_chr = project_wave_log_psd(chrom_ch, a_bins, nfft=nfft)
+            zone_prob_chr = F.softmax(zone_log_psd_chr, dim=-1)
+            attended_chr_spec = torch.log(
+                (zone_weights.unsqueeze(-1) * zone_prob_chr).sum(dim=1).clamp(min=1e-7)
+            )
+            spec_list.append(attended_chr_spec)
+        zone_spectra = torch.stack(spec_list, dim=1)
         return zone_temporal_feat, zone_spectra, zone_weights, ctx_global
 
 
@@ -238,11 +265,11 @@ class SpectralHarmonicHead(nn.Module):
     SSM group spectra, and 2f/0.5f harmonic lookup cues to eliminate octave & 2.5 Hz errors.
     """
 
-    def __init__(self, latent_groups: int = 8, n_bins: int = 71, cond_dim: int = 32):
+    def __init__(self, latent_groups: int = 8, n_bins: int = 71, cond_dim: int = 32, n_zone_spec: int = 3):
         super().__init__()
         self.latent_groups = latent_groups
-        # Channels: wave(1) + zone_specs(3) + latent_groups(8) + harmonics(2: 2f, 0.5f) + freq_pos(1) = 15
-        in_ch = 1 + 3 + latent_groups + 2 + 1
+        # Channels: wave(1) + zone_specs(3 or 4) + latent_groups(8) + harmonics(2: 2f, 0.5f) + freq_pos(1)
+        in_ch = 1 + n_zone_spec + latent_groups + 2 + 1
         hid = 48
         self.in_proj = nn.Conv1d(in_ch, hid, kernel_size=3, padding=1)
         self.conv1 = nn.Conv1d(hid, hid, kernel_size=5, padding=2)
@@ -331,12 +358,16 @@ class OmniPhysNet(nn.Module):
         latent_dim: int = 64,
         ssm_state_dim: int = 16,
         dropout: float = 0.1,
+        hr_bin_w: int = 2,
+        wave_nfft: Optional[int] = None,
+        use_cm_chrom: bool = False,
     ):
         super().__init__()
         self.in_channels = in_channels
         self.cond_dim = cond_dim
         self.latent_dim = latent_dim
         self.ssm_state_dim = ssm_state_dim
+        self.use_cm_chrom = bool(use_cm_chrom)
 
         # Metadata conditioning embedding (ITA, lux, fps, age, sbp, dbp, spo2, occlusion)
         self.cond_embed = nn.Sequential(
@@ -356,9 +387,9 @@ class OmniPhysNet(nn.Module):
 
         self.hr_bin_lo = 40
         self.hr_bin_hi = 180
-        self.hr_bin_w = 2
-        self.hr_n_bins = (self.hr_bin_hi - self.hr_bin_lo) // self.hr_bin_w + 1  # 71 bins
-        self.wave_nfft = 4096  # 0.44 BPM resolution across 10s canonical window
+        self.hr_bin_w = int(hr_bin_w)
+        self.hr_n_bins = (self.hr_bin_hi - self.hr_bin_lo) // self.hr_bin_w + 1  # 71 (v2) or 141 (v3)
+        self.wave_nfft = int(wave_nfft) if wave_nfft is not None else (8192 if self.hr_bin_w == 1 else 4096)
         # Zero out clinical ground-truth biometrics [age, sbp, dbp, spo2] for HR so prediction relies purely on video optics
         self.register_buffer("cam_cond_mask", torch.tensor([1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]))
 
@@ -378,6 +409,7 @@ class OmniPhysNet(nn.Module):
             out_dim=64,
             cond_dim=32,
             n_bins=self.hr_n_bins,
+            use_cm_chrom=self.use_cm_chrom,
         )
 
         # 2-Layer Continuous-Time Diagonal Linear Delta-t SSM (C5 <= 10 fps)
@@ -400,11 +432,12 @@ class OmniPhysNet(nn.Module):
             nn.Conv1d(32, 1, kernel_size=1),
         )
 
-        # Spectral-Harmonic 71-bin Frequency Network
+        # Spectral-Harmonic Frequency Network (71 bins v2 / 141 bins v3)
         self.spectral_head = SpectralHarmonicHead(
             latent_groups=8,
             n_bins=self.hr_n_bins,
             cond_dim=32,
+            n_zone_spec=4 if self.use_cm_chrom else 3,
         )
 
         # Frequency-aware temporal HR head
@@ -444,14 +477,34 @@ class OmniPhysNet(nn.Module):
         except Exception:
             return 0
 
+    def get_arch_config(self) -> Dict[str, Any]:
+        """Serialize architectural dimensions cleanly inside checkpoints."""
+        return {
+            "in_channels": self.in_channels,
+            "cond_dim": self.cond_dim,
+            "latent_dim": self.latent_dim,
+            "ssm_state_dim": self.ssm_state_dim,
+            "hr_bin_w": self.hr_bin_w,
+            "wave_nfft": self.wave_nfft,
+            "use_cm_chrom": self.use_cm_chrom,
+        }
+
     @classmethod
     def from_pretrained(cls, checkpoint_path: str, device: str = "cpu", **kwargs) -> "OmniPhysNet":
-        """Loads OmniPhysNet checkpoint cleanly with strict=False for architectural upgrades."""
-        model = cls(**kwargs)
+        """Loads OmniPhysNet checkpoint cleanly, auto-detecting v2 (71-bin) vs v3 (141-bin + CHROM)."""
         path = Path(checkpoint_path)
         if path.exists():
             ckpt = torch.load(path, map_location=device, weights_only=False)
             sd = ckpt.get("model_state_dict", ckpt.get("model", ckpt.get("state_dict", ckpt)))
+            arch_cfg = dict(ckpt.get("arch", {})) if isinstance(ckpt, dict) else {}
+            if not arch_cfg and isinstance(sd, dict):
+                if "bin_centres" in sd and len(sd["bin_centres"]) > 100:
+                    arch_cfg["hr_bin_w"] = 1
+                    arch_cfg["wave_nfft"] = 8192
+                if "zone_encoder.z_conv1.weight" in sd and sd["zone_encoder.z_conv1.weight"].shape[1] == 8:
+                    arch_cfg["use_cm_chrom"] = True
+            merged = {**arch_cfg, **kwargs}
+            model = cls(**merged)
             model_sd = model.state_dict()
             filtered = {k: v for k, v in sd.items() if k in model_sd and model_sd[k].shape == v.shape}
             missing, unexpected = model.load_state_dict(filtered, strict=False)
@@ -459,18 +512,21 @@ class OmniPhysNet(nn.Module):
                 f"[OmniPhysNet] Loaded weights from {path.name} "
                 f"(matched={len(filtered)}, missing={len(missing)}, skipped={len(sd)-len(filtered)})"
             )
-        return model.to(device)
+            return model.to(device)
+        return cls(**kwargs).to(device)
 
     def wave_logits(self, w: torch.Tensor) -> torch.Tensor:
-        """Project reconstructed waveform PSD onto 71 BPM bins [40..180]."""
+        """Project reconstructed waveform PSD onto discrete BPM bins [40..180]."""
         return project_wave_log_psd(w, self.A_bins, nfft=self.wave_nfft)
 
-    def decode_bins(self, logits: torch.Tensor, half: int = 3) -> Tuple[torch.Tensor, torch.Tensor]:
-        """Local soft-argmax decoding around argmax bin within +/- (half * 2) BPM."""
+    def decode_bins(self, logits: torch.Tensor, half: Optional[int] = None) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Local soft-argmax decoding around argmax bin within +/- 6 BPM."""
         p = F.softmax(logits.float(), dim=-1)
         return self._decode_probs(p, half=half)
 
-    def _decode_probs(self, p: torch.Tensor, half: int = 3) -> Tuple[torch.Tensor, torch.Tensor]:
+    def _decode_probs(self, p: torch.Tensor, half: Optional[int] = None) -> Tuple[torch.Tensor, torch.Tensor]:
+        if half is None:
+            half = max(3, int(round(6.0 / max(1, self.hr_bin_w))))
         k = p.argmax(dim=-1, keepdim=True)
         idx = torch.arange(self.hr_n_bins, device=p.device).view(*([1] * (p.dim() - 1)), self.hr_n_bins)
         mask = ((idx - k).abs() <= half).float()
@@ -672,6 +728,8 @@ class OmniPhysComprehensiveLoss(nn.Module):
         lambda_bins: float = 2.0,
         lambda_freq_target: float = 1.50,
         bin_sigma: float = 2.5,
+        hr_bin_w: int = 2,
+        lambda_octave: float = 0.0,
     ):
         super().__init__()
         self.fs = fs
@@ -695,7 +753,8 @@ class OmniPhysComprehensiveLoss(nn.Module):
         self.lambda_bins = lambda_bins
         self.lambda_freq_target = lambda_freq_target
         self.bin_sigma = bin_sigma
-        self.register_buffer("bin_centres", torch.arange(40, 181, 2).float())
+        self.lambda_octave = lambda_octave
+        self.register_buffer("bin_centres", torch.arange(40, 181, int(hr_bin_w)).float())
 
         self.km_prior = DifferentiableKubelkaMunkPrior()
         self.wk_prior = DifferentiableWindkesselPrior()
@@ -790,6 +849,15 @@ class OmniPhysComprehensiveLoss(nn.Module):
         log_p = F.log_softmax(logits.float(), dim=-1)
         return F.kl_div(log_p, p_true, reduction="batchmean")
 
+    def octave_suppression_loss(self, logits: torch.Tensor, gt_hr_bpm: torch.Tensor) -> torch.Tensor:
+        """Directly penalizes posterior probability mass placed at 0.5x or 2.0x harmonic aliases."""
+        probs = F.softmax(logits.float(), dim=-1)
+        cen = self.bin_centres.to(logits.device).unsqueeze(0)
+        gt = gt_hr_bpm.detach().unsqueeze(1)
+        m2f = (torch.abs(cen - 2.0 * gt) <= 4.0) & (2.0 * gt <= 178.0)
+        mhf = (torch.abs(cen - 0.5 * gt) <= 4.0) & (0.5 * gt >= 42.0)
+        return torch.mean(torch.sum(probs * (m2f | mhf).float(), dim=1))
+
     def motion_decorrelation_loss(self, y_pred: torch.Tensor, head_velocity: Optional[torch.Tensor]) -> torch.Tensor:
         if head_velocity is None or head_velocity.shape[1] != y_pred.shape[1]:
             return y_pred.new_tensor(0.0)
@@ -860,6 +928,13 @@ class OmniPhysComprehensiveLoss(nn.Module):
                 l_wbins = self.soft_bin_kl_loss(preds["hr"]["wave_logits"], gt_hr)
                 losses["loss_wave_bins"] = l_wbins
                 total = total + 1.0 * self.lambda_bins * l_wbins
+
+            if self.lambda_octave > 0.0 and "spec_logits" in preds["hr"]:
+                l_oct = self.octave_suppression_loss(preds["hr"]["spec_logits"], gt_hr)
+                if "bin_logits" in preds["hr"]:
+                    l_oct = 0.5 * (l_oct + self.octave_suppression_loss(preds["hr"]["bin_logits"], gt_hr))
+                losses["loss_octave"] = l_oct
+                total = total + self.lambda_octave * l_oct
 
             l_ode = self.ode_residual_loss(y_pred, gt_hr)
             losses["loss_ode"] = l_ode

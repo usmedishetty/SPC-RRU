@@ -62,10 +62,13 @@ ZONE_ORDER = (
 
 
 def _load_omniphys_ensemble(device: torch.device) -> List[OmniPhysNet]:
-    """Load all available v2.1 ensemble folds or best Round 1 checkpoint."""
+    """Load available v3 (preferred) or v2.1 ensemble folds / best Round 1 checkpoint."""
     ckpt_dir = ROOT / "models" / "checkpoints"
-    folds = sorted(ckpt_dir.glob("omniphys_v2_fold*.pt"))
+    v3_folds = sorted(ckpt_dir.glob("omniphys_v3_fold*.pt"))
+    v2_folds = sorted(ckpt_dir.glob("omniphys_v2_fold*.pt"))
+    folds = v3_folds if v3_folds else v2_folds
     candidates = [
+        ckpt_dir / "omniphys_v3_rank1_best.pt",
         ckpt_dir / "omniphys_v2_rank1_best.pt",
         ckpt_dir / "omniphys_round1_quality_best.pt",
         ckpt_dir / "omniphys_continuous_best.pt",

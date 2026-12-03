@@ -181,6 +181,7 @@ def run_c1_c7_benchmark(ckpt_path: Optional[str] = None):
 
     ckpt_dir = Path(ROOT) / "models" / "checkpoints"
     candidates = [
+        ckpt_dir / "omniphys_v3_rank1_best.pt",
         ckpt_dir / "omniphys_v2_rank1_best.pt",
         ckpt_dir / "omniphys_round1_quality_best.pt",
         ckpt_dir / "omniphys_continuous_best.pt",
@@ -189,7 +190,9 @@ def run_c1_c7_benchmark(ckpt_path: Optional[str] = None):
         ckpt_dir / "omniphys_clinical_best.pt",
         ckpt_dir / "omniphys_best.pt",
     ]
-    fold_ckpts = sorted(ckpt_dir.glob("omniphys_v2_fold*.pt"))
+    v3_folds = sorted(ckpt_dir.glob("omniphys_v3_fold*.pt"))
+    v2_folds = sorted(ckpt_dir.glob("omniphys_v2_fold*.pt"))
+    fold_ckpts = v3_folds if v3_folds else v2_folds
     if ckpt_path is not None and Path(ckpt_path).exists():
         eval_ckpts = [Path(ckpt_path)]
     elif fold_ckpts:
@@ -217,9 +220,11 @@ def run_c1_c7_benchmark(ckpt_path: Optional[str] = None):
     _, val_all = collect_quality_real_recordings(include_ubfc=True)
     val_org_files = [p for p in val_all if "organizer" in p.parts]
     val_ubfc_files = [p for p in val_all if "ubfc" in p.parts]
+    val_mcd_files = [p for p in val_all if "mcd_real" in p.parts]
+    val_bias_files = [p for p in val_all if "rppg_biases" in p.parts]
     print(
         f"Clinical Cohort: {len(all_org_files)} total | {len(val_org_files)} unseen clinical val | "
-        f"{len(val_ubfc_files)} unseen UBFC val recordings"
+        f"{len(val_ubfc_files)} unseen UBFC | {len(val_mcd_files)} unseen MCD | {len(val_bias_files)} unseen rppg_biases"
     )
 
     conditions = [
@@ -233,17 +238,23 @@ def run_c1_c7_benchmark(ckpt_path: Optional[str] = None):
         {"id": "C7", "name": "C7: Surgical Mask (>=40%)", "desc": "Lower face occluded (ROI 6 zeroed), forehead+periocular active"},
     ]
 
-    print("\n--- [1/3] Full Clinical Cohort (192 recordings) ---")
+    print("\n--- [1/4] Full Clinical Cohort (192 recordings) ---")
     benchmark_results = _evaluate_subset(models, all_org_files, conditions, device)
 
-    print("\n--- [2/3] Held-Out Unseen Patient Clinical Validation Split ---")
+    print("\n--- [2/4] Held-Out Unseen Patient Clinical Validation Split ---")
     heldout_results = _evaluate_subset(models, val_org_files, conditions, device)
 
     ubfc_results = {}
     if val_ubfc_files:
-        print("\n--- [3/3] Held-Out Unseen Clean Lab Split (UBFC-rPPG) ---")
+        print("\n--- [3/4] Held-Out Unseen Clean Lab Split (UBFC-rPPG) ---")
         ubfc_conds = [c for c in conditions if c["id"] != "C6"]
         ubfc_results = _evaluate_subset(models, val_ubfc_files, ubfc_conds, device)
+
+    multi_results = {}
+    extra_val = val_mcd_files + val_bias_files
+    if extra_val:
+        print("\n--- [4/4] Held-Out Multi-Domain Cohort (MCD-rPPG Real + rppg_biases India/SL) ---")
+        multi_results = _evaluate_subset(models, extra_val, conditions, device)
 
     fairness_gap = abs(benchmark_results["C2"]["mae_bpm"] - benchmark_results["Baseline"]["mae_bpm"])
     heldout_gap = abs(heldout_results["C2"]["mae_bpm"] - heldout_results["Baseline"]["mae_bpm"])
@@ -296,6 +307,19 @@ def run_c1_c7_benchmark(ckpt_path: Optional[str] = None):
                 f"| **{r['name']}** | **{r['mae_bpm']:.2f}** | {r['window_mae_bpm']:.2f} | {r['rmse_bpm']:.2f} | {r['pearson_r']:.3f} | {r['coverage_pct']:.1f}% |"
             )
 
+    if multi_results:
+        md_lines.extend([
+            "",
+            "## Held-Out Multi-Domain Real Split (MCD-rPPG + rppg_biases)",
+            "",
+            "| Condition | Subject MAE (BPM) | Window MAE (BPM) | RMSE (BPM) | Pearson r | Coverage (%) |",
+            "| :--- | :---: | :---: | :---: | :---: | :---: |",
+        ])
+        for r in multi_results.values():
+            md_lines.append(
+                f"| **{r['name']}** | **{r['mae_bpm']:.2f}** | {r['window_mae_bpm']:.2f} | {r['rmse_bpm']:.2f} | {r['pearson_r']:.3f} | {r['coverage_pct']:.1f}% |"
+            )
+
     md_lines.extend([
         "",
         f"**Fitzpatrick Demographic Fairness Gap (`|C2 - Baseline|`):** `{fairness_gap:.2f} BPM` (Full) | `{heldout_gap:.2f} BPM` (Held-Out Unseen Patients)",
@@ -312,6 +336,7 @@ def run_c1_c7_benchmark(ckpt_path: Optional[str] = None):
                 "full_cohort": benchmark_results,
                 "heldout_disjoint": heldout_results,
                 "heldout_ubfc": ubfc_results,
+                "heldout_multidomain": multi_results,
                 "fairness_gap_full": round(fairness_gap, 2),
                 "fairness_gap_heldout": round(heldout_gap, 2),
             },

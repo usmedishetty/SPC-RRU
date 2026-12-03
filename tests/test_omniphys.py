@@ -63,6 +63,38 @@ def test_omniphys_net_forward_and_backward():
     assert grad_norm > 0.0
 
 
+def test_omniphys_v3_chrom_highres():
+    torch.manual_seed(7)
+    B, C, T = 2, 28, 300
+    x = torch.randn(B, C, T)
+    cond = torch.randn(B, 8)
+    model = OmniPhysNet(in_channels=28, cond_dim=8, hr_bin_w=1, use_cm_chrom=True)
+    out = model(x, cond)
+    assert out["hr"]["spec_logits"].shape == (B, 141)
+    assert out["hr"]["bin_logits"].shape == (B, 141)
+    assert out["hr"]["wave_logits"].shape == (B, 141)
+    loss_fn = OmniPhysComprehensiveLoss(fs=30.0, hr_bin_w=1, bin_sigma=1.5, lambda_octave=0.4)
+    losses = loss_fn(
+        out,
+        gt_wave=torch.randn(B, T),
+        gt_hr=torch.tensor([65.0, 92.0]),
+        strata=torch.tensor([0, 2]),
+        has_real_wave=torch.tensor([1.0, 0.0]),
+    )
+    assert "loss_octave" in losses and losses["loss_total"].item() > 0.0
+
+    import tempfile
+    with tempfile.NamedTemporaryFile(suffix=".pt", delete=False) as tf:
+        ckpt_file = tf.name
+    try:
+        torch.save({"model_state_dict": model.state_dict(), "arch": model.get_arch_config()}, ckpt_file)
+        reloaded = OmniPhysNet.from_pretrained(ckpt_file, device="cpu")
+        assert reloaded.hr_n_bins == 141 and reloaded.use_cm_chrom is True
+    finally:
+        if os.path.exists(ckpt_file):
+            os.unlink(ckpt_file)
+
+
 def test_omniphys_transfer_competitor_weights():
     ckpt_path = os.path.join(
         os.path.dirname(__file__),

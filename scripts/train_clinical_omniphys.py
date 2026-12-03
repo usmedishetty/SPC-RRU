@@ -174,6 +174,11 @@ def get_subject_group_id(p: Path) -> str:
         return f"org_{parts[0]}_{parts[1]}" if len(parts) >= 2 else f"org_{stem}"
     if "ubfc" in p.parts or stem.startswith("ubfc_"):
         return f"ubfc_{stem.replace('ubfc_', '')}"
+    if stem.startswith("mcd_real_"):
+        parts = stem.split("_")
+        return f"mcd_{parts[2]}" if len(parts) >= 3 else stem
+    if stem.startswith("bias_") or "rppg_biases" in p.parts:
+        return stem
     if stem.startswith("video"):
         return f"bias_{stem.split('_')[0]}"
     return stem
@@ -456,22 +461,52 @@ def _split_groups_by_subject(paths: List[Path], val_frac: float = 0.20, seed: in
     return sorted(tr), sorted(va)
 
 
-def collect_quality_real_recordings(include_ubfc: bool = True) -> Tuple[List[Path], List[Path]]:
+def collect_quality_real_recordings(
+    include_ubfc: bool = True,
+    include_mcd: bool = True,
+    include_biases: bool = True,
+) -> Tuple[List[Path], List[Path]]:
     """
-    Collect verified real camera recordings (Sri Ramachandra Hospital + rppg_biases
-    + optionally UBFC-rPPG), split 80/20 strictly by base subject ID per cohort.
+    Collect verified real camera recordings (Sri Ramachandra Hospital, UBFC-rPPG,
+    rppg_biases India/Sierra Leone, and real MCD-rPPG hospital videos),
+    partitioned 80/20 strictly by base subject ID per cohort.
+    Note: seed=42 splits for organizer and ubfc are kept invariant across v2/v3.
     """
     org_files = sorted(list((ROOT / "data" / "cached_features" / "organizer").glob("*.npz")))
-    bias_files = sorted([p for p in (ROOT / "data" / "cached_features").glob("video*_*.npz")])
-    tr_c, va_c = _split_groups_by_subject(org_files + bias_files, val_frac=0.20, seed=42)
+    legacy_vids = sorted([p for p in (ROOT / "data" / "cached_features").glob("video*_*.npz")])
+    # Preserve exact v2.1 seed=42 patient-disjoint split for organizer (145 train / 47 heldout)
+    tr_c, va_c = _split_groups_by_subject(org_files + legacy_vids, val_frac=0.20, seed=42)
+    tr_all = [p for p in tr_c if "organizer" in p.parts]
+    va_all = [p for p in va_c if "organizer" in p.parts]
+    val_legacy_vids = {p.stem.split("_")[0] for p in va_c if p.name.startswith("video")}
 
     if include_ubfc:
         ubfc_files = sorted(list((ROOT / "data" / "cached_features" / "ubfc").glob("*.npz")))
         if ubfc_files:
             tr_u, va_u = _split_groups_by_subject(ubfc_files, val_frac=0.20, seed=42)
-            return sorted(tr_c + tr_u), sorted(va_c + va_u)
+            tr_all.extend(tr_u)
+            va_all.extend(va_u)
 
-    return tr_c, va_c
+    if include_biases:
+        bias_files = sorted(list((ROOT / "data" / "cached_features" / "rppg_biases").glob("*.npz")))
+        if bias_files:
+            for p in bias_files:
+                if "_India_" in p.name:
+                    vid_tok = p.stem.split("_")[-1]
+                    (va_all if vid_tok in val_legacy_vids else tr_all).append(p)
+            sl_bias = [p for p in bias_files if "_Sierra_Leone_" in p.name]
+            tr_sl, va_sl = _split_groups_by_subject(sl_bias, val_frac=0.20, seed=42)
+            tr_all.extend(tr_sl)
+            va_all.extend(va_sl)
+
+    if include_mcd:
+        mcd_files = sorted(list((ROOT / "data" / "cached_features" / "mcd_real").glob("*.npz")))
+        if mcd_files:
+            tr_m, va_m = _split_groups_by_subject(mcd_files, val_frac=0.20, seed=42)
+            tr_all.extend(tr_m)
+            va_all.extend(va_m)
+
+    return sorted(tr_all), sorted(va_all)
 
 
 def evaluate_fused_mae(model: OmniPhysNet, loader: Optional[DataLoader], device: torch.device) -> float:
@@ -562,6 +597,7 @@ def _train_phase(
             no_improve = 0
             payload = {
                 "model_state_dict": model.state_dict(),
+                "arch": model.get_arch_config(),
                 "epoch": global_ep,
                 "phase": phase_name,
                 "val_clean_mae": round(m_clean, 4),
@@ -640,25 +676,32 @@ def run_training_loop(
     batch_size: int = 64,
     lr: float = 3e-4,
     patience: int = 15,
-    n_ensemble_folds: int = 3,
+    n_ensemble_folds: int = 5,
+    arch_version: str = "v3",
     device_str: str = "cuda" if torch.cuda.is_available() else "cpu",
 ):
     device = torch.device(device_str)
-    print(f"=== INITIALIZING RANK-1 OMNIPHYS V2.1 ({n_ensemble_folds}-FOLD ENSEMBLE) ON {device} ===", flush=True)
+    is_v3 = arch_version.lower() == "v3"
+    hr_bin_w = 1 if is_v3 else 2
+    use_cm_chrom = is_v3
+    tag = "V3 (141-bin + CHROM + CM-Null)" if is_v3 else "V2.1"
+    print(f"=== INITIALIZING RANK-1 OMNIPHYS {tag} ({n_ensemble_folds}-FOLD ENSEMBLE) ON {device} ===", flush=True)
 
     ckpt_dir = ROOT / "models" / "checkpoints"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
-    v2_ckpt_path = ckpt_dir / "omniphys_v2_rank1_best.pt"
+    best_alias_path = ckpt_dir / ("omniphys_v3_rank1_best.pt" if is_v3 else "omniphys_v2_rank1_best.pt")
     quality_ckpt_path = ckpt_dir / "omniphys_round1_quality_best.pt"
     cont_ckpt_path = ckpt_dir / "omniphys_continuous_best.pt"
     status_file = ckpt_dir / "clinical_training_status.json"
 
-    tr_pool, test_files = collect_quality_real_recordings(include_ubfc=True)
-    clin_test = [p for p in test_files if "ubfc" not in p.parts]
+    tr_pool, test_files = collect_quality_real_recordings(include_ubfc=True, include_mcd=True, include_biases=True)
+    clin_test = [p for p in test_files if "organizer" in p.parts]
     ubfc_test = [p for p in test_files if "ubfc" in p.parts]
+    mcd_test = [p for p in test_files if "mcd_real" in p.parts]
+    bias_test = [p for p in test_files if "rppg_biases" in p.parts]
     print(
-        f"Master Cohort -> Train Pool: {len(tr_pool)} | Untouched Held-Out Test: "
-        f"{len(clin_test)} clinical + {len(ubfc_test)} UBFC recordings",
+        f"Master Cohort -> Train Pool: {len(tr_pool)} | Held-Out Test: "
+        f"{len(clin_test)} org + {len(ubfc_test)} ubfc + {len(mcd_test)} mcd_real + {len(bias_test)} rppg_biases",
         flush=True,
     )
 
@@ -667,25 +710,37 @@ def run_training_loop(
 
     fold_scores = []
     overall_best_comp = 1e9
-    criterion = OmniPhysComprehensiveLoss(fs=CANONICAL_FS).to(device)
+    criterion = OmniPhysComprehensiveLoss(
+        fs=CANONICAL_FS,
+        hr_bin_w=hr_bin_w,
+        bin_sigma=1.5 if is_v3 else 2.5,
+        lambda_octave=0.35 if is_v3 else 0.0,
+    ).to(device)
 
     for fold_idx in range(n_ensemble_folds):
         fold_seed = 42 + fold_idx * 101
         _set_seed(fold_seed)
-        fold_ckpt = ckpt_dir / f"omniphys_v2_fold{fold_idx}.pt"
+        prefix = "omniphys_v3_fold" if is_v3 else "omniphys_v2_fold"
+        fold_ckpt = ckpt_dir / f"{prefix}{fold_idx}.pt"
 
         fold_tr, fold_iv = _split_within_pool(tr_pool, fold_idx=fold_idx, n_folds=5)
         clin_iv = [p for p in fold_iv if "ubfc" not in p.parts]
-        train_ds = ClinicalNPZDataset(fold_tr, window_size=CANONICAL_WINDOW, stride=60, augment=True)
-        iv_clean_ds = ClinicalNPZDataset(clin_iv, window_size=CANONICAL_WINDOW, stride=75, augment=False)
-        iv_c1_ds = ClinicalNPZDataset(clin_iv, window_size=CANONICAL_WINDOW, stride=75, augment=False, eval_stress_mode="C1")
-        iv_c5_ds = ClinicalNPZDataset(clin_iv, window_size=CANONICAL_WINDOW, stride=75, augment=False, eval_stress_mode="C5")
-        iv_c7_ds = ClinicalNPZDataset(clin_iv, window_size=CANONICAL_WINDOW, stride=75, augment=False, eval_stress_mode="C7")
+        train_ds = ClinicalNPZDataset(fold_tr, window_size=CANONICAL_WINDOW, stride=75, augment=True)
+        iv_clean_ds = ClinicalNPZDataset(clin_iv, window_size=CANONICAL_WINDOW, stride=90, augment=False)
+        iv_c1_ds = ClinicalNPZDataset(clin_iv, window_size=CANONICAL_WINDOW, stride=90, augment=False, eval_stress_mode="C1")
+        iv_c5_ds = ClinicalNPZDataset(clin_iv, window_size=CANONICAL_WINDOW, stride=90, augment=False, eval_stress_mode="C5")
+        iv_c7_ds = ClinicalNPZDataset(clin_iv, window_size=CANONICAL_WINDOW, stride=90, augment=False, eval_stress_mode="C7")
 
-        dom_tags = ["ubfc" if "ubfc" in s["file"] else ("org" if "organizer" in s["file"] else "bias") for s in train_ds.samples]
-        counts = {d: max(1, dom_tags.count(d)) for d in ("org", "ubfc", "bias")}
-        sample_weights = torch.tensor([1.0 / (counts[d] ** 0.5) for d in dom_tags], dtype=torch.double)
-        sampler = torch.utils.data.WeightedRandomSampler(sample_weights, num_samples=len(train_ds), replacement=True)
+        def _dom(fp: str) -> str:
+            if "ubfc" in fp: return "ubfc"
+            if "mcd_real" in fp: return "mcd"
+            if "organizer" in fp: return "org"
+            return "bias"
+
+        dom_tags = [_dom(s["file"]) for s in train_ds.samples]
+        counts = {d: max(1, dom_tags.count(d)) for d in ("org", "ubfc", "bias", "mcd")}
+        sample_weights = torch.tensor([1.0 / (counts[d] ** 0.70) for d in dom_tags], dtype=torch.double)
+        sampler = torch.utils.data.WeightedRandomSampler(sample_weights, num_samples=min(12000, len(train_ds)), replacement=True)
         train_loader = DataLoader(train_ds, batch_size=batch_size, sampler=sampler, drop_last=True, num_workers=0)
         val_loaders = {
             "clean": DataLoader(iv_clean_ds, batch_size=128, shuffle=False, num_workers=0),
@@ -697,10 +752,17 @@ def run_training_loop(
 
         print(
             f"\n--- Fold {fold_idx + 1}/{n_ensemble_folds} (seed={fold_seed}) | "
-            f"Train={len(fold_tr)} rec ({len(train_ds)} win) | Internal Val={len(clin_iv)} clinical rec ---",
+            f"Train={len(fold_tr)} rec ({len(train_ds)} win) | Internal Val={len(clin_iv)} clinical/bias/mcd rec ---",
             flush=True,
         )
-        model = OmniPhysNet(in_channels=28, cond_dim=8, latent_dim=64, ssm_state_dim=16).to(device)
+        model = OmniPhysNet(
+            in_channels=28,
+            cond_dim=8,
+            latent_dim=64,
+            ssm_state_dim=16,
+            hr_bin_w=hr_bin_w,
+            use_cm_chrom=use_cm_chrom,
+        ).to(device)
         best_fold_comp = 1e9
         best_fold_comp, used_ep = _train_phase(
             model=model,
@@ -743,7 +805,7 @@ def run_training_loop(
         if best_fold_comp < overall_best_comp and fold_ckpt.exists():
             overall_best_comp = best_fold_comp
             best_payload = torch.load(str(fold_ckpt), map_location="cpu", weights_only=True)
-            for cp in (v2_ckpt_path, quality_ckpt_path, cont_ckpt_path):
+            for cp in (best_alias_path, quality_ckpt_path, cont_ckpt_path):
                 torch.save(best_payload, str(cp))
 
     print(
@@ -754,4 +816,18 @@ def run_training_loop(
 
 
 if __name__ == "__main__":
-    run_training_loop()
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--arch", type=str, default="v3", choices=["v2", "v3"])
+    ap.add_argument("--folds", type=int, default=5)
+    ap.add_argument("--epochs", type=int, default=60)
+    ap.add_argument("--polish", type=int, default=25)
+    ap.add_argument("--lr", type=float, default=3e-4)
+    args = ap.parse_args()
+    run_training_loop(
+        epochs=args.epochs,
+        polish_epochs=args.polish,
+        lr=args.lr,
+        n_ensemble_folds=args.folds,
+        arch_version=args.arch,
+    )
