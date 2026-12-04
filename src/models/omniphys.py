@@ -771,7 +771,7 @@ class OmniPhysNet(nn.Module):
         device: Union[str, torch.device] = "cpu",
         ckpt_path: Optional[Union[str, Path]] = None,
     ) -> Tuple[List["OmniPhysNet"], str, str]:
-        """Load active champion cross-generation ensemble (v4.1: v3.1+v3.3+v4.0) or best available fallback."""
+        """Load active champion cross-generation ensemble (v5.3: v3.1+v3.3+v4.0+v5.0+v5.1+v5.2) or best available fallback."""
         cdir = Path(ckpt_dir)
         dev_str = str(device)
         if ckpt_path is not None and Path(ckpt_path).exists():
@@ -779,15 +779,43 @@ class OmniPhysNet(nn.Module):
             m = OmniPhysNet.from_pretrained(str(ck), device=dev_str).eval()
             return [m], ck.stem, ck.name
 
+        v52_folds = sorted(cdir.glob("omniphys_v52_fold*.pt"))
+        v51_folds = sorted(cdir.glob("omniphys_v51_fold*.pt"))
+        v5_folds = sorted(cdir.glob("omniphys_v5_fold*.pt"))
         v4_folds = sorted(cdir.glob("omniphys_v4_fold*.pt"))
         v33_folds = sorted(cdir.glob("omniphys_v33_fold*.pt"))
         v32_folds = sorted(cdir.glob("omniphys_v32_fold*.pt"))
         v3_folds = sorted(cdir.glob("omniphys_v3_fold*.pt"))
         v2_folds = sorted(cdir.glob("omniphys_v2_fold*.pt"))
 
-        if len(v4_folds) == 5 and len(v33_folds) == 5 and len(v3_folds) == 5:
+        if (
+            len(v52_folds) == 5
+            and len(v51_folds) == 5
+            and len(v5_folds) == 5
+            and len(v4_folds) == 5
+            and len(v33_folds) == 5
+            and len(v3_folds) == 5
+        ):
+            eval_ckpts = v3_folds + v33_folds + v4_folds + v5_folds + v51_folds + v52_folds
+            ver_label = "v5.3"
+        elif len(v51_folds) == 5 and len(v5_folds) == 5 and len(v33_folds) == 5 and len(v3_folds) == 5:
+            eval_ckpts = v3_folds + v33_folds + v5_folds + v51_folds + v52_folds
+            ver_label = "v5.2"
+        elif len(v5_folds) == 5 and len(v33_folds) == 5 and len(v3_folds) == 5:
+            eval_ckpts = v3_folds + v33_folds + v5_folds
+            ver_label = "v5.0"
+        elif len(v4_folds) == 5 and len(v33_folds) == 5 and len(v3_folds) == 5:
             eval_ckpts = v3_folds + v33_folds + v4_folds
             ver_label = "v4.1"
+        elif v52_folds:
+            eval_ckpts = v52_folds
+            ver_label = "v5.2"
+        elif v51_folds:
+            eval_ckpts = v51_folds
+            ver_label = "v5.1"
+        elif v5_folds:
+            eval_ckpts = v5_folds
+            ver_label = "v5.0"
         elif v4_folds:
             eval_ckpts = v4_folds
             ver_label = "v4.0"
@@ -802,6 +830,9 @@ class OmniPhysNet(nn.Module):
             ver_label = "v2.1"
         else:
             candidates = [
+                cdir / "omniphys_v52_rank1_best.pt",
+                cdir / "omniphys_v51_rank1_best.pt",
+                cdir / "omniphys_v5_rank1_best.pt",
                 cdir / "omniphys_v4_rank1_best.pt",
                 cdir / "omniphys_v33_rank1_best.pt",
                 cdir / "omniphys_v32_rank1_best.pt",
