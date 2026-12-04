@@ -1,16 +1,16 @@
 {
   "phase": "Fold4-S2",
-  "epoch": 27,
-  "total_epochs": 28,
-  "train_loss": 24.1745,
-  "val_clean_mae": 17.78,
-  "val_c1_mae": 18.57,
-  "val_c5_mae": 17.64,
-  "val_c7_mae": 17.88,
-  "val_mcd_mae": 7.51,
-  "val_ubfc_mae": 7.29,
-  "composite_val_mae": 14.78,
+  "epoch": 30,
+  "total_epochs": 31,
+  "train_loss": 27.7091,
+  "val_clean_mae": 16.77,
+  "val_c1_mae": 15.67,
+  "val_c5_mae": 17.27,
+  "val_c7_mae": 17.4,
+  "val_mcd_mae": 8.59,
+  "val_ubfc_mae": 8.25,
+  "composite_val_mae": 14.27,
   "best_composite_mae": 13.88,
   "is_best": false,
-  "timestamp": 1796382476.28413
+  "timestamp": 1796387642.6842213
 }
