@@ -830,6 +830,8 @@ def run_training_loop(
     save_tag: Optional[str] = None,
     num_samples_per_epoch: int = 6000,
     stress_profile: str = "default",
+    roi_drop_prob: Optional[float] = None,
+    prior_scale_override: Optional[float] = None,
     device_str: str = "cuda" if torch.cuda.is_available() else "cpu",
 ):
     device = torch.device(device_str)
@@ -841,7 +843,7 @@ def run_training_loop(
     use_cm_chrom = is_v3
     clean_spec_bp = is_v4
     spec_temp = 2.2 if is_v5 else (2.0 if is_v4 else 1.0)
-    prior_scale = 0.20 if is_v5 else 1.0
+    prior_scale = float(prior_scale_override) if prior_scale_override is not None else (0.20 if is_v5 else 1.0)
     bin_proj_scale = 0.70 if is_v5 else 0.5
     wave_proj_scale = 0.60 if is_v5 else 0.5
     direct_hr_blend = 0.05 if is_v5 else 0.15
@@ -957,7 +959,11 @@ def run_training_loop(
         best_fold_comp = 1e9
         wd_use = 5e-4 if is_v5 else 2e-4
         noise_use = 0.03 if is_v5 else 0.0
-        drop_use = 0.14 if stress_profile == "c1c7" else (0.10 if is_v5 else 0.0)
+        drop_use = (
+            float(roi_drop_prob)
+            if roi_drop_prob is not None
+            else (0.14 if stress_profile == "c1c7" else (0.10 if is_v5 else 0.0))
+        )
         ema_s1 = 0.995 if is_v5 else 0.0
         ema_s2 = 0.990 if is_v5 else 0.0
         best_fold_comp, used_ep = _train_phase(
@@ -1033,6 +1039,8 @@ if __name__ == "__main__":
     ap.add_argument("--save-tag", type=str, default=None)
     ap.add_argument("--num-samples", type=int, default=6000)
     ap.add_argument("--stress-profile", type=str, default="default", choices=["default", "c1c7"])
+    ap.add_argument("--roi-drop-prob", type=float, default=None)
+    ap.add_argument("--prior-scale", type=float, default=None)
     args = ap.parse_args()
     run_training_loop(
         epochs=args.epochs,
@@ -1045,4 +1053,6 @@ if __name__ == "__main__":
         save_tag=args.save_tag,
         num_samples_per_epoch=args.num_samples,
         stress_profile=args.stress_profile,
+        roi_drop_prob=args.roi_drop_prob,
+        prior_scale_override=args.prior_scale,
     )
