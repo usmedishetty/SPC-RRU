@@ -80,6 +80,7 @@ def apply_unit_stress(
     cond: np.ndarray,
     rng: np.random.Generator,
     mode: Optional[str] = None,
+    stress_profile: str = "default",
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
     Apply physically scaled C1/C3/C5/C7 degradations to unit-RMS (std ~ 1.0)
@@ -91,10 +92,16 @@ def apply_unit_stress(
     head_vel = np.zeros(W, dtype=np.float32)
 
     if mode is None:
-        do_c1 = rng.random() < 0.35
-        do_c5 = rng.random() < 0.25
-        do_c7 = rng.random() < 0.30
-        do_c3 = rng.random() < 0.25
+        if stress_profile == "c1c7":
+            do_c1 = rng.random() < 0.45
+            do_c5 = rng.random() < 0.30
+            do_c7 = rng.random() < 0.45
+            do_c3 = rng.random() < 0.30
+        else:
+            do_c1 = rng.random() < 0.35
+            do_c5 = rng.random() < 0.25
+            do_c7 = rng.random() < 0.30
+            do_c3 = rng.random() < 0.25
     else:
         do_c1 = mode == "C1"
         do_c5 = mode == "C5"
@@ -362,11 +369,13 @@ class ClinicalNPZDataset(Dataset):
         stride: int = 75,
         augment: bool = False,
         eval_stress_mode: Optional[str] = None,
+        stress_profile: str = "default",
     ):
         self.window_size = window_size
         self.stride = stride
         self.augment = augment
         self.eval_stress_mode = eval_stress_mode
+        self.stress_profile = stress_profile
         self.samples: List[Dict[str, Any]] = []
 
         for p in npz_files:
@@ -429,7 +438,9 @@ class ClinicalNPZDataset(Dataset):
         wave_win = (wave_win - np.mean(wave_win)) / (float(np.std(wave_win)) + 1e-6)
 
         if self.augment or self.eval_stress_mode is not None:
-            c28, cond, head_vel = apply_unit_stress(c28, cond, rng, mode=self.eval_stress_mode)
+            c28, cond, head_vel = apply_unit_stress(
+                c28, cond, rng, mode=self.eval_stress_mode, stress_profile=self.stress_profile
+            )
         else:
             head_vel = np.zeros(self.window_size, dtype=np.float32)
 
@@ -818,6 +829,7 @@ def run_training_loop(
     init_prefix: Optional[str] = None,
     save_tag: Optional[str] = None,
     num_samples_per_epoch: int = 6000,
+    stress_profile: str = "default",
     device_str: str = "cuda" if torch.cuda.is_available() else "cpu",
 ):
     device = torch.device(device_str)
@@ -892,7 +904,9 @@ def run_training_loop(
         org_iv = [p for p in fold_iv if "organizer" in p.parts]
         mcd_iv = [p for p in fold_iv if (any("mcd_real" in pt for pt in p.parts) or "rppg_biases" in p.parts)]
         ubfc_iv = [p for p in fold_iv if "ubfc" in p.parts]
-        train_ds = ClinicalNPZDataset(fold_tr, window_size=CANONICAL_WINDOW, stride=75, augment=True)
+        train_ds = ClinicalNPZDataset(
+            fold_tr, window_size=CANONICAL_WINDOW, stride=75, augment=True, stress_profile=stress_profile
+        )
         iv_clean_ds = ClinicalNPZDataset(org_iv, window_size=CANONICAL_WINDOW, stride=90, augment=False)
         iv_c1_ds = ClinicalNPZDataset(org_iv, window_size=CANONICAL_WINDOW, stride=90, augment=False, eval_stress_mode="C1")
         iv_c5_ds = ClinicalNPZDataset(org_iv, window_size=CANONICAL_WINDOW, stride=90, augment=False, eval_stress_mode="C5")
@@ -943,7 +957,7 @@ def run_training_loop(
         best_fold_comp = 1e9
         wd_use = 5e-4 if is_v5 else 2e-4
         noise_use = 0.03 if is_v5 else 0.0
-        drop_use = 0.10 if is_v5 else 0.0
+        drop_use = 0.14 if stress_profile == "c1c7" else (0.10 if is_v5 else 0.0)
         ema_s1 = 0.995 if is_v5 else 0.0
         ema_s2 = 0.990 if is_v5 else 0.0
         best_fold_comp, used_ep = _train_phase(
@@ -1018,6 +1032,7 @@ if __name__ == "__main__":
     ap.add_argument("--init-prefix", type=str, default=None)
     ap.add_argument("--save-tag", type=str, default=None)
     ap.add_argument("--num-samples", type=int, default=6000)
+    ap.add_argument("--stress-profile", type=str, default="default", choices=["default", "c1c7"])
     args = ap.parse_args()
     run_training_loop(
         epochs=args.epochs,
@@ -1029,4 +1044,5 @@ if __name__ == "__main__":
         init_prefix=args.init_prefix,
         save_tag=args.save_tag,
         num_samples_per_epoch=args.num_samples,
+        stress_profile=args.stress_profile,
     )
