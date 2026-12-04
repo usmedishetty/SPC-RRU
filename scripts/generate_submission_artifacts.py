@@ -67,10 +67,10 @@ def _build_real_ubfc_video_and_ref(subject_id: str = "subject13", max_frames: in
     scratch_dir = ROOT / "scratch"
     scratch_dir.mkdir(parents=True, exist_ok=True)
     tmp_clip = scratch_dir / f"_tmp_clip_{subject_id}.avi"
-    raw_mp4 = scratch_dir / f"_real_{subject_id}_input.mp4"
+    raw_avi = scratch_dir / f"_real_{subject_id}_input.avi"
     ref_csv = scratch_dir / f"_real_{subject_id}_ref.csv"
 
-    writer = cv2.VideoWriter(str(raw_mp4), cv2.VideoWriter_fourcc(*"mp4v"), fps, (256, 256))
+    writer = cv2.VideoWriter(str(raw_avi), cv2.VideoWriter_fourcc(*"FFV1"), fps, (256, 256))
     with zipfile.ZipFile(str(zip_path), "r") as zf:
         for fn in clips:
             entry_name = f"UBFC-rPPG-Faces/{fn}"
@@ -92,7 +92,7 @@ def _build_real_ubfc_video_and_ref(subject_id: str = "subject13", max_frames: in
         "hr_bpm_ref": np.round(hr_trace, 2),
     }).to_csv(str(ref_csv), index=False)
 
-    return raw_mp4, ref_csv, fps, subject_id
+    return raw_avi, ref_csv, fps, subject_id
 
 
 def generate_submission():

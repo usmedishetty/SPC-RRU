@@ -157,7 +157,7 @@ def build_pdf() -> Path:
     </div>
 
     <h2>5. Submission Verification &amp; Conclusion</h2>
-    <p>End-to-end execution of <code>process_round1.py</code> on real unseen Subject 13 video (450 frames @ 29.8 fps) runs at <b>13.86 ms p95</b> frame latency (<b>8.14 BPM MAE</b>, <b>100.0%</b> CRLB 95% coverage) and produces schema-validated MATLAB v7.3 <code>Round1_Baseline_None.mat</code> packages alongside 14 passing pytest checks and 6/6 SYZYGY audits.</p>
+    <p>End-to-end execution of <code>process_round1.py</code> on real unseen Subject 13 video (450 frames @ 29.8 fps) runs at <b>14.13 ms p95</b> frame latency (<b>3.81 BPM MAE</b>, <b>100.0%</b> CRLB 95% coverage) and produces schema-validated MATLAB v7.3 <code>Round1_Baseline_None.mat</code> packages alongside 14 passing pytest checks and 6/6 SYZYGY audits.</p>
 
     <h2>References</h2>
     <p style="font-size:8pt; line-height:1.25; margin-bottom:2px;">[1] W. Wang et al., "Algorithmic Principles of Remote PPG," <i>IEEE Trans. Biomed. Eng.</i>, vol. 64, no. 7, pp. 1479–1491, 2017.</p>

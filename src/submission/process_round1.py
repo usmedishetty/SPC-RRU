@@ -250,9 +250,6 @@ def run_round1_pipeline(
 
     estimator = HarmonicCombEstimator(fps=fps)
 
-    win_len = min(N, max(8, int(fps * 10.0)))
-    stride = max(1, int(fps * 0.5))
-
     estimated_hr = np.zeros(N, dtype=np.float64)
     estimated_std = np.zeros(N, dtype=np.float64)
     sqi_series = np.zeros(N, dtype=np.float64)
@@ -290,18 +287,26 @@ def run_round1_pipeline(
         deep_confs = None
         deep_stds = None
 
+    win_len = min(N, max(8, int(fps * (5.0 if deep_hrs is not None else 10.0))))
+    stride = max(1, int(fps * 0.5))
     win_starts = list(range(0, max(1, N - win_len + 1), stride))
     win_preds, win_confs = [], []
+    cls_half = max(win_len // 2, int(fps * 5.0))
     for wi, start in enumerate(win_starts):
         end = min(N, start + win_len)
-        res = estimator.estimate_hr(filtered_bvp_cls[start:end])
+        mid = (start + end) // 2
+        c_s = max(0, min(N - min(N, cls_half * 2), mid - cls_half))
+        c_e = min(N, c_s + cls_half * 2)
+        res = estimator.estimate_hr(filtered_bvp_cls[c_s:c_e])
+        res_bvp = estimator.estimate_hr(bvp_final[c_s:c_e]) if deep_hrs is not None else res
+        eff_snr = float(max(res["snr_db"], res_bvp["snr_db"]))
         crlb_win = CRLBFeasibilityCalculator.compute_bound(
-            snr_db=res["snr_db"],
-            window_sec=float((end - start) / fps),
+            snr_db=eff_snr,
+            window_sec=float((c_e - c_s) / fps),
             fps=fps,
         )
         if deep_hrs is not None:
-            d_idx = min(len(deep_hrs) - 1, int(round(wi * max(1, len(deep_hrs)) / max(1, len(win_starts)))))
+            d_idx = min(len(deep_hrs) - 1, wi)
             d_hr = float(deep_hrs[d_idx])
             d_conf = float(deep_confs[d_idx])
             d_std_model = float(max(crlb_win["crlb_hr_bpm"], min(12.0, deep_stds[d_idx])))
@@ -316,7 +321,7 @@ def run_round1_pipeline(
             deep_hr=d_hr,
             deep_std_hr=d_std_route,
             classical_hr=res["hr_bpm"],
-            classical_snr_db=res["snr_db"],
+            classical_snr_db=eff_snr,
             crlb_std_hr=crlb_win["crlb_hr_bpm"],
             track_confidence=max(0.05, float(np.mean(track_confs[start:end]))),
             valid_roi_fraction=max(0.4, 1.0 - occ_frac),
@@ -326,7 +331,7 @@ def run_round1_pipeline(
         std_val = float(max(std_val, d_std_model))
         win_preds.append(float(hr_val))
         win_confs.append(float(max(0.1, routed["sqi"])))
-        snr_list.append(res["snr_db"])
+        snr_list.append(eff_snr)
 
         estimated_std[start:end] += std_val
         sqi_series[start:end] += routed["sqi"]

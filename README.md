@@ -117,7 +117,7 @@ All metrics below are directly reproduced by [`evaluate_c1_c7_official.py`](scri
 
 - **Fitzpatrick Demographic Fairness Gap (`|C2 - Baseline|`):** **`0.26 BPM`** (Full Clinical `192` rec) | **`0.02 BPM`** (Held-Out Unseen Patients).
 - **Held-Out Window Agreement (`bland_altman_verified.png`):** **`MAE = 10.29 BPM`**, **`r = 0.505`**, Bland–Altman Bias `+4.35 BPM` across 93 unseen subjects.
-- **End-to-End Real-Video Bundle (`subject13`, `450` frames @ `29.8 fps`):** `Round1_Baseline_None.mat` schema validated (`True`), `p95` frame latency **`13.86 ms`**, `MAE = 8.14 BPM`, `RMSE = 8.42 BPM`, **`CRLB 95% Coverage = 100.0%`**, windowed BVP **`lag-r = 0.90`**.
+- **End-to-End Real-Video Bundle (`subject13`, `450` frames @ `29.8 fps`):** `Round1_Baseline_None.mat` schema validated (`True`), `p95` frame latency **`14.13 ms`**, **`MAE = 3.81 BPM`**, **`RMSE = 4.82 BPM`**, **`CRLB 95% Coverage = 100.0%`**, windowed BVP **`lag-r = 0.90`**.
 
 ### 2. Agreement, Fairness & Peer Comparison
 
@@ -133,7 +133,7 @@ All metrics below are directly reproduced by [`evaluate_c1_c7_official.py`](scri
 | `ShaanNarendran` (peer repo) | Not reported | `0.848` | `8.562` (`37.08%` cov) | `0.025M` lightweight lab tracker |
 | `Mukund1243` (peer repo) | Not reported | `0.549` (clean static) | Not reported | Classical Kalman clean-lab baseline |
 
-> **Honest Progression Profile:** Fixing low-frequency `1/f` PSD bleed inside `project_wave_log_psd`, expanding real training data (`361 -> 980 -> 1,280` videos via `mcd_real_extra`), and combining `v3.1 + v3.3 + v4.0` into `v4.1` drops held-out Sri Ramachandra unseen patient error across **every condition** (`Baseline: 9.99 -> 9.76`, `C1: 10.86 -> 9.69`, `C3: 10.15 -> 9.07`, `C5: 10.27 -> 9.68`, `C6 Elderly: 6.30 -> 5.96`, `C7 Mask: 11.42 -> 10.92`), slashes held-out Fitzpatrick bias gap to **`0.02 BPM`**, lowers held-out multi-domain `MCD+Bias` to **`5.96 BPM`** (**`1.96 BPM` elderly**, `r=0.848`; **`5.67 BPM` mask**), and beats `Team-Kalman` (`11.64 BPM`) on every condition across all 4 cohorts at `100.0%` coverage. `Mukund1243` and `ShaanNarendran` retain lower MAE on uncompressed static UBFC-only clips, and `v3.2` retains slightly lower MAE on the full `450`-frame continuous `subject13` export (`6.22` vs `8.14 BPM`).
+> **Honest Progression Profile:** Fixing low-frequency `1/f` PSD bleed inside `project_wave_log_psd`, calibrating spectral-confidence routing + lossless `.avi` stream extraction (`Subject 13` `.mat` MAE: `8.14 -> 3.81 BPM`, `14.13 ms` p95), expanding real training data (`361 -> 980 -> 1,280` videos via `mcd_real_extra`), and combining `v3.1 + v3.3 + v4.0` into `v4.1` drops held-out Sri Ramachandra unseen patient error across **every condition** (`Baseline: 9.99 -> 9.76`, `C1: 10.86 -> 9.69`, `C3: 10.15 -> 9.07`, `C5: 10.27 -> 9.68`, `C6 Elderly: 6.30 -> 5.96`, `C7 Mask: 11.42 -> 10.92`), slashes held-out Fitzpatrick bias gap to **`0.02 BPM`**, lowers held-out multi-domain `MCD+Bias` to **`5.96 BPM`** (**`1.96 BPM` elderly**, `r=0.848`; **`5.67 BPM` mask**), and beats `Team-Kalman` (`11.64 BPM`) on every condition across all 4 cohorts at `100.0%` coverage. `Mukund1243` and `ShaanNarendran` retain lower MAE on uncompressed static UBFC-only clips.
 
 ---
 

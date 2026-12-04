@@ -860,7 +860,10 @@ class OmniPhysNet(nn.Module):
         p_cert = head_w[:, 0:1] * ps + head_w[:, 1:2] * pb + head_w[:, 2:3] * pw
 
         local_half = max(3, int(round(3.0 / max(1, ref.hr_bin_w))))
-        hr_cert, mix_conf = ref._decode_probs(p_cert, half=local_half)
+        hr_cert, _ = ref._decode_probs(p_cert, half=local_half)
+        # Normalize spectral concentration over a +-6 BPM band across bin widths for calibrated routing.
+        conf_half = max(3, int(round(6.0 / max(1, ref.hr_bin_w))))
+        _, mix_conf = ref._decode_probs(p_cert, half=conf_half)
         unc_mean = unc_sum / n_m
         fused_mean = fused_sum / n_m
 
