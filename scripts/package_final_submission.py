@@ -95,8 +95,10 @@ def package_final_submission():
 
     # Read actual observed metrics dynamically so SUBMISSION_README never drifts from benchmark
     metrics_rows = ""
+    ver_label = "v4.1"
     if bench_json.exists():
         bdata = json.loads(bench_json.read_text(encoding="utf-8"))
+        ver_label = bdata.get("version", ver_label)
         full_c = bdata.get("full_cohort", {})
         held_c = bdata.get("heldout_disjoint", {})
         for cid, row in full_c.items():
@@ -118,7 +120,7 @@ def package_final_submission():
 - `process_round1.py` & `process_round1.m`: End-to-end Round 1 runners.
 - `IEEE_SPC_2027_Technical_Report_Round1.md` / `.pdf` / `FaceVitals_Technical_Report.tex`: Final Round 1 Technical Report.
 
-## Verified Clinical Benchmark Summary (OmniPhysNet v2.1)
+## Verified Clinical Benchmark Summary (OmniPhysNet {ver_label})
 | Condition | Full Clinical MAE (BPM) | Held-Out Unseen Patient MAE (BPM) | Pearson r (Full) | Coverage |
 | :--- | :---: | :---: | :---: | :---: |
 {metrics_rows}"""

@@ -401,9 +401,9 @@ class ClinicalNPZDataset(Dataset):
 
         rng = np.random.default_rng() if self.augment else np.random.default_rng(idx + 17)
 
-        # Discontinuity-free temporal SPEED_AUG during training (0.85x .. 1.20x)
+        # Discontinuity-free temporal SPEED_AUG during training (0.82x .. 1.26x)
         if self.augment and rng.random() < 0.50:
-            speed = float(rng.uniform(0.85, 1.20))
+            speed = float(rng.uniform(0.82, 1.26))
             src_len = max(120, int(round(self.window_size * speed)))
             if start + src_len > n_frames:
                 src_start = max(0, n_frames - src_len)
@@ -709,11 +709,19 @@ def run_training_loop(
     device_str: str = "cuda" if torch.cuda.is_available() else "cpu",
 ):
     device = torch.device(device_str)
-    is_v3 = arch_version.lower() == "v3"
+    arch_l = arch_version.lower()
+    is_v4 = arch_l == "v4"
+    is_v3 = arch_l in ("v3", "v4")
     hr_bin_w = 1 if is_v3 else 2
     use_cm_chrom = is_v3
-    tag_ver = save_tag if save_tag else ("v3" if is_v3 else "v2")
-    tag = f"{tag_ver.upper()} (141-bin + CHROM, In-Phase)" if is_v3 else "V2.1"
+    clean_spec_bp = is_v4
+    spec_temp = 2.0 if is_v4 else 1.0
+    tag_ver = save_tag if save_tag else ("v4" if is_v4 else ("v3" if is_v3 else "v2"))
+    tag = (
+        f"{tag_ver.upper()} (141-bin + CHROM + CleanBP-PSD)"
+        if is_v4
+        else (f"{tag_ver.upper()} (141-bin + CHROM, In-Phase)" if is_v3 else "V2.1")
+    )
     print(f"=== INITIALIZING RANK-1 OMNIPHYS {tag} ({n_ensemble_folds}-FOLD ENSEMBLE) ON {device} ===", flush=True)
 
     ckpt_dir = ROOT / "models" / "checkpoints"
@@ -776,10 +784,22 @@ def run_training_loop(
             if "organizer" in fp: return "org"
             return "bias"
 
-        dom_ratios = {"org": 0.34, "ubfc": 0.24, "bias": 0.18, "mcd": 0.24}
+        dom_ratios = {"org": 0.36, "ubfc": 0.24, "bias": 0.18, "mcd": 0.22}
         dom_tags = [_dom(s["file"]) for s in train_ds.samples]
-        counts = {d: max(1, dom_tags.count(d)) for d in dom_ratios}
-        sample_weights = torch.tensor([dom_ratios[d] / counts[d] for d in dom_tags], dtype=torch.double)
+        raw_w = []
+        for s, d in zip(train_ds.samples, dom_tags):
+            w_mult = 1.0
+            if d in ("mcd", "org", "bias"):
+                ent_s = ClinicalNPZDataset._FILE_CACHE.get(s["file"])
+                age_s = float(ent_s["cond"][3]) if ent_s else 30.0
+                if age_s >= 45.0 or s["gt_pr"] < 65.0 or s["gt_pr"] > 100.0:
+                    w_mult = 1.5
+            raw_w.append(w_mult)
+        dom_sums = {d: max(1e-6, sum(w for w, dt in zip(raw_w, dom_tags) if dt == d)) for d in dom_ratios}
+        sample_weights = torch.tensor(
+            [dom_ratios[d] * w / dom_sums[d] for w, d in zip(raw_w, dom_tags)],
+            dtype=torch.double,
+        )
         sampler = torch.utils.data.WeightedRandomSampler(
             sample_weights, num_samples=min(num_samples_per_epoch, len(train_ds)), replacement=True
         )
@@ -806,6 +826,8 @@ def run_training_loop(
             ssm_state_dim=16,
             hr_bin_w=hr_bin_w,
             use_cm_chrom=use_cm_chrom,
+            clean_spec_bp=clean_spec_bp,
+            spec_temp=spec_temp,
         ).to(device)
         if init_prefix:
             init_ckpt = ckpt_dir / f"{init_prefix}{fold_idx}.pt"
@@ -869,7 +891,7 @@ def run_training_loop(
 if __name__ == "__main__":
     import argparse
     ap = argparse.ArgumentParser()
-    ap.add_argument("--arch", type=str, default="v3", choices=["v2", "v3"])
+    ap.add_argument("--arch", type=str, default="v3", choices=["v2", "v3", "v4"])
     ap.add_argument("--folds", type=int, default=5)
     ap.add_argument("--epochs", type=int, default=60)
     ap.add_argument("--polish", type=int, default=25)

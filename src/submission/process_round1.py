@@ -62,37 +62,12 @@ ZONE_ORDER = (
 
 
 def _load_omniphys_ensemble(device: torch.device) -> List[OmniPhysNet]:
-    """Load available v3.2 (preferred), v3.1, or v2.1 ensemble folds / best Round 1 checkpoint."""
-    ckpt_dir = ROOT / "models" / "checkpoints"
-    v32_folds = sorted(ckpt_dir.glob("omniphys_v32_fold*.pt"))
-    v3_folds = sorted(ckpt_dir.glob("omniphys_v3_fold*.pt"))
-    v2_folds = sorted(ckpt_dir.glob("omniphys_v2_fold*.pt"))
-    folds = v32_folds if v32_folds else (v3_folds if v3_folds else v2_folds)
-    candidates = [
-        ckpt_dir / "omniphys_v32_rank1_best.pt",
-        ckpt_dir / "omniphys_v3_rank1_best.pt",
-        ckpt_dir / "omniphys_v2_rank1_best.pt",
-        ckpt_dir / "omniphys_round1_quality_best.pt",
-        ckpt_dir / "omniphys_continuous_best.pt",
-        ckpt_dir / "omniphys_round1_champion.pt",
-    ]
-    ckpts = folds if folds else [c for c in candidates if c.exists()][:1]
-    models: List[OmniPhysNet] = []
-    for ck in ckpts:
-        try:
-            m = OmniPhysNet.from_pretrained(
-                str(ck),
-                device=str(device),
-                in_channels=28,
-                cond_dim=8,
-                latent_dim=64,
-                ssm_state_dim=16,
-            )
-            m.eval()
-            models.append(m)
-        except Exception:
-            continue
-    return models
+    """Load champion ensemble via shared OmniPhysNet.load_best_ensemble loader."""
+    try:
+        models, _, _ = OmniPhysNet.load_best_ensemble(ROOT / "models" / "checkpoints", device=device)
+        return models
+    except Exception:
+        return []
 
 
 def _build_c28_from_zones(
@@ -153,7 +128,11 @@ def run_round1_pipeline(
     width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
 
-    ver_s = "v3.2" if (ROOT / "models" / "checkpoints" / "omniphys_v32_fold0.pt").exists() else "v3.1"
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    try:
+        models, ver_s, _ = OmniPhysNet.load_best_ensemble(ROOT / "models" / "checkpoints", device=device)
+    except Exception:
+        models, ver_s = [], "v4.1"
     print(f"[FACEVITALS {ver_s} START] Video: {video_path} | {width}x{height} @ {fps:.1f} fps | {total_frames} frames")
 
     retinex = RetinexDecomposer(scales=[15, 80, 250], lux_threshold=50.0)
@@ -259,7 +238,7 @@ def run_round1_pipeline(
     filter_bank = PhysiologicalFilterBank(fps=fps, low_hz=0.7, high_hz=3.0, order=4)
     filtered_bvp_cls = filter_bank.filter_batch(raw_bvp_cls)
 
-    # Build canonical 30 Hz c28 tensor for OmniPhysNet v2.1 Ensemble
+    # Build canonical 30 Hz c28 tensor for OmniPhysNet Ensemble
     c28_30hz, n30 = _build_c28_from_zones(zone_traces, src_fps=fps, mask_active_flags=mask_arr)
     if n30 < CANONICAL_WINDOW:
         pad_n = CANONICAL_WINDOW - n30
@@ -269,8 +248,6 @@ def run_round1_pipeline(
         c28_eval = c28_30hz
         n30_eval = n30
 
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    models = _load_omniphys_ensemble(device)
     estimator = HarmonicCombEstimator(fps=fps)
 
     win_len = min(N, max(8, int(fps * 10.0)))

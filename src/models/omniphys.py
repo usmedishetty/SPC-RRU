@@ -14,7 +14,7 @@ Integrates:
 
 import math
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import torch
 import torch.nn as nn
@@ -56,20 +56,40 @@ def _compute_bpm_bin_matrix(
 
 
 def project_wave_log_psd(
-    w: torch.Tensor, a_bins: torch.Tensor, nfft: int = 2048
+    w: torch.Tensor,
+    a_bins: torch.Tensor,
+    nfft: int = 2048,
+    clean_bp: bool = False,
+    temp: float = 1.0,
+    fs: float = 30.0,
 ) -> torch.Tensor:
     """
-    Project (..., T) signal onto normalized 71-bin [40..180 BPM] log-PSD.
+    Project (..., T) signal onto normalized cardiac [40..180 BPM] log-PSD.
     Handles arbitrary leading dimensions (e.g. [B, T] or [B, Z, T]).
+    When clean_bp=True, removes linear trend and applies zero-phase spectral bandpass
+    (0.72..3.10 Hz) to block 1/f respiratory/lighting leakage into cardiac bins.
     """
     with torch.autocast(device_type=w.device.type, enabled=False):
         wf = w.float()
+        T = wf.shape[-1]
         wf = wf - wf.mean(dim=-1, keepdim=True)
-        hann = torch.hann_window(wf.shape[-1], device=wf.device, dtype=wf.dtype)
+        if clean_bp and T >= 16:
+            t = torch.arange(T, device=wf.device, dtype=wf.dtype)
+            t = t - t.mean()
+            slope = (wf * t).sum(dim=-1, keepdim=True) / (t * t).sum().clamp(min=1e-6)
+            wf = wf - slope * t
+            freqs_t = torch.fft.rfftfreq(T, d=1.0 / fs, device=wf.device, dtype=wf.dtype)
+            hp = torch.clamp((freqs_t - 0.72) / 0.14, 0.0, 1.0)
+            lp = torch.clamp((3.10 - freqs_t) / 0.30, 0.0, 1.0)
+            bp = 0.5 * (1.0 - torch.cos(math.pi * hp)) * 0.5 * (1.0 - torch.cos(math.pi * lp))
+            wf = torch.fft.irfft(torch.fft.rfft(wf, dim=-1) * bp, n=T, dim=-1)
+            wf = wf - wf.mean(dim=-1, keepdim=True)
+        hann = torch.hann_window(T, device=wf.device, dtype=wf.dtype)
         wf = wf * hann
         power = (torch.fft.rfft(wf, n=nfft, dim=-1).abs() ** 2) @ a_bins
         rel = power / power.sum(dim=-1, keepdim=True).clamp(min=1e-9)
-        return torch.log(rel + 1e-5)
+        log_p = torch.log(rel + 1e-6) if clean_bp else torch.log(rel + 1e-5)
+        return log_p * float(temp) if temp != 1.0 else log_p
 
 
 class FactorizedPhysAttention(nn.Module):
@@ -108,12 +128,16 @@ class CrossZoneVascularEncoder(nn.Module):
         cond_dim: int = 32,
         n_bins: int = 71,
         use_cm_chrom: bool = False,
+        clean_spec_bp: bool = False,
+        spec_temp: float = 1.0,
     ):
         super().__init__()
         self.n_zones = n_zones
         self.ch_per_zone = ch_per_zone
         self.zone_dim = zone_dim
         self.use_cm_chrom = bool(use_cm_chrom)
+        self.clean_spec_bp = bool(clean_spec_bp)
+        self.spec_temp = float(spec_temp)
         eff_in_ch = ch_per_zone + 1 if self.use_cm_chrom else ch_per_zone
 
         # Shared multi-scale temporal stem across all 7 zones
@@ -194,11 +218,15 @@ class CrossZoneVascularEncoder(nn.Module):
         h = h * (1.0 + gamma) + beta  # [B*Z, zone_dim, T]
         h_zones = h.view(B, self.n_zones, self.zone_dim, T)
 
-        # Per-zone POS (ch 3) and Green (ch 1) Log-PSD on 71 BPM bins
+        # Per-zone POS (ch 3) and Green (ch 1) Log-PSD on cardiac BPM bins
         pos_ch = xz[:, :, 3, :]  # [B, Z, T]
         grn_ch = xz[:, :, 1, :]  # [B, Z, T]
-        zone_log_psd_pos = project_wave_log_psd(pos_ch, a_bins, nfft=nfft)  # [B, Z, 71]
-        zone_log_psd_grn = project_wave_log_psd(grn_ch, a_bins, nfft=nfft)  # [B, Z, 71]
+        zone_log_psd_pos = project_wave_log_psd(
+            pos_ch, a_bins, nfft=nfft, clean_bp=self.clean_spec_bp, temp=self.spec_temp
+        )
+        zone_log_psd_grn = project_wave_log_psd(
+            grn_ch, a_bins, nfft=nfft, clean_bp=self.clean_spec_bp, temp=self.spec_temp
+        )
         zone_prob_pos = F.softmax(zone_log_psd_pos, dim=-1)
 
         # Zero-masked / dead zone energy detection (critical for C7 surgical mask)
@@ -247,7 +275,9 @@ class CrossZoneVascularEncoder(nn.Module):
         max_pos_spec = zone_log_psd_pos.amax(dim=1)
         spec_list = [attended_pos_spec, attended_grn_spec, max_pos_spec]
         if self.use_cm_chrom and chrom_ch is not None:
-            zone_log_psd_chr = project_wave_log_psd(chrom_ch, a_bins, nfft=nfft)
+            zone_log_psd_chr = project_wave_log_psd(
+                chrom_ch, a_bins, nfft=nfft, clean_bp=self.clean_spec_bp, temp=self.spec_temp
+            )
             zone_prob_chr = F.softmax(zone_log_psd_chr, dim=-1)
             attended_chr_spec = torch.log(
                 (zone_weights.unsqueeze(-1) * zone_prob_chr).sum(dim=1).clamp(min=1e-7)
@@ -264,9 +294,19 @@ class SpectralHarmonicHead(nn.Module):
     SSM group spectra, and 2f/0.5f harmonic lookup cues to eliminate octave & 2.5 Hz errors.
     """
 
-    def __init__(self, latent_groups: int = 8, n_bins: int = 71, cond_dim: int = 32, n_zone_spec: int = 3):
+    def __init__(
+        self,
+        latent_groups: int = 8,
+        n_bins: int = 71,
+        cond_dim: int = 32,
+        n_zone_spec: int = 3,
+        clean_spec_bp: bool = False,
+        spec_temp: float = 1.0,
+    ):
         super().__init__()
         self.latent_groups = latent_groups
+        self.clean_spec_bp = bool(clean_spec_bp)
+        self.spec_temp = float(spec_temp)
         # Channels: wave(1) + zone_specs(3 or 4) + latent_groups(8) + harmonics(2: 2f, 0.5f) + freq_pos(1)
         in_ch = 1 + n_zone_spec + latent_groups + 2 + 1
         hid = 48
@@ -302,9 +342,11 @@ class SpectralHarmonicHead(nn.Module):
         nfft: int = 2048,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         B, _, T = z_hemo_seq.shape
-        # Pool 64 latent channels into 8 coherent groups and project to 71 BPM bins
+        # Pool 64 latent channels into 8 coherent groups and project to cardiac BPM bins
         z_grp = z_hemo_seq.view(B, self.latent_groups, -1, T).mean(dim=2)  # [B, 8, T]
-        latent_spec = project_wave_log_psd(z_grp, a_bins, nfft=nfft)  # [B, 8, 71]
+        latent_spec = project_wave_log_psd(
+            z_grp, a_bins, nfft=nfft, clean_bp=self.clean_spec_bp, temp=self.spec_temp
+        )
 
         # Normalized log-PSD of waveform + multi-zone POS/Green
         w_spec = torch.log(F.softmax(w_logits.float(), dim=-1) + 1e-6)  # [B, 71]
@@ -360,6 +402,8 @@ class OmniPhysNet(nn.Module):
         hr_bin_w: int = 2,
         wave_nfft: Optional[int] = None,
         use_cm_chrom: bool = False,
+        clean_spec_bp: bool = False,
+        spec_temp: float = 1.0,
     ):
         super().__init__()
         self.in_channels = in_channels
@@ -367,6 +411,8 @@ class OmniPhysNet(nn.Module):
         self.latent_dim = latent_dim
         self.ssm_state_dim = ssm_state_dim
         self.use_cm_chrom = bool(use_cm_chrom)
+        self.clean_spec_bp = bool(clean_spec_bp)
+        self.spec_temp = float(spec_temp)
 
         # Metadata conditioning embedding (ITA, lux, fps, age, sbp, dbp, spo2, occlusion)
         self.cond_embed = nn.Sequential(
@@ -409,6 +455,8 @@ class OmniPhysNet(nn.Module):
             cond_dim=32,
             n_bins=self.hr_n_bins,
             use_cm_chrom=self.use_cm_chrom,
+            clean_spec_bp=self.clean_spec_bp,
+            spec_temp=self.spec_temp,
         )
 
         # 2-Layer Continuous-Time Diagonal Linear Delta-t SSM (C5 <= 10 fps)
@@ -437,6 +485,8 @@ class OmniPhysNet(nn.Module):
             n_bins=self.hr_n_bins,
             cond_dim=32,
             n_zone_spec=4 if self.use_cm_chrom else 3,
+            clean_spec_bp=self.clean_spec_bp,
+            spec_temp=self.spec_temp,
         )
 
         # Frequency-aware temporal HR head
@@ -486,6 +536,8 @@ class OmniPhysNet(nn.Module):
             "hr_bin_w": self.hr_bin_w,
             "wave_nfft": self.wave_nfft,
             "use_cm_chrom": self.use_cm_chrom,
+            "clean_spec_bp": self.clean_spec_bp,
+            "spec_temp": self.spec_temp,
         }
 
     @classmethod
@@ -516,7 +568,9 @@ class OmniPhysNet(nn.Module):
 
     def wave_logits(self, w: torch.Tensor) -> torch.Tensor:
         """Project reconstructed waveform PSD onto discrete BPM bins [40..180]."""
-        return project_wave_log_psd(w, self.A_bins, nfft=self.wave_nfft)
+        return project_wave_log_psd(
+            w, self.A_bins, nfft=self.wave_nfft, clean_bp=self.clean_spec_bp, temp=self.spec_temp
+        )
 
     def decode_bins(self, logits: torch.Tensor, half: Optional[int] = None) -> Tuple[torch.Tensor, torch.Tensor]:
         """Local soft-argmax decoding around argmax bin within +/- 6 BPM."""
@@ -694,6 +748,66 @@ class OmniPhysNet(nn.Module):
             "sbp": {"pred": sbp_pred, "unc": sbp_cal["std"], "var": sbp_cal["var"], "crlb_var": crlb_bp_v},
             "dbp": {"pred": dbp_pred, "unc": dbp_cal["std"], "var": dbp_cal["var"], "crlb_var": crlb_bp_v},
         }
+
+    @staticmethod
+    def load_best_ensemble(
+        ckpt_dir: Union[str, Path],
+        device: Union[str, torch.device] = "cpu",
+        ckpt_path: Optional[Union[str, Path]] = None,
+    ) -> Tuple[List["OmniPhysNet"], str, str]:
+        """Load active champion cross-generation ensemble (v4.1: v3.1+v3.3+v4.0) or best available fallback."""
+        cdir = Path(ckpt_dir)
+        dev_str = str(device)
+        if ckpt_path is not None and Path(ckpt_path).exists():
+            ck = Path(ckpt_path)
+            m = OmniPhysNet.from_pretrained(str(ck), device=dev_str).eval()
+            return [m], ck.stem, ck.name
+
+        v4_folds = sorted(cdir.glob("omniphys_v4_fold*.pt"))
+        v33_folds = sorted(cdir.glob("omniphys_v33_fold*.pt"))
+        v32_folds = sorted(cdir.glob("omniphys_v32_fold*.pt"))
+        v3_folds = sorted(cdir.glob("omniphys_v3_fold*.pt"))
+        v2_folds = sorted(cdir.glob("omniphys_v2_fold*.pt"))
+
+        if len(v4_folds) == 5 and len(v33_folds) == 5 and len(v3_folds) == 5:
+            eval_ckpts = v3_folds + v33_folds + v4_folds
+            ver_label = "v4.1"
+        elif v4_folds:
+            eval_ckpts = v4_folds
+            ver_label = "v4.0"
+        elif v32_folds:
+            eval_ckpts = v32_folds
+            ver_label = "v3.2"
+        elif v3_folds:
+            eval_ckpts = v3_folds
+            ver_label = "v3.1"
+        elif v2_folds:
+            eval_ckpts = v2_folds
+            ver_label = "v2.1"
+        else:
+            candidates = [
+                cdir / "omniphys_v4_rank1_best.pt",
+                cdir / "omniphys_v33_rank1_best.pt",
+                cdir / "omniphys_v32_rank1_best.pt",
+                cdir / "omniphys_v3_rank1_best.pt",
+                cdir / "omniphys_v2_rank1_best.pt",
+                cdir / "omniphys_round1_quality_best.pt",
+                cdir / "omniphys_continuous_best.pt",
+                cdir / "omniphys_round1_champion.pt",
+                cdir / "omniphys_clinical_final.pt",
+                cdir / "omniphys_clinical_best.pt",
+                cdir / "omniphys_best.pt",
+            ]
+            eval_ckpts = [c for c in candidates if c.exists()][:1]
+            ver_label = eval_ckpts[0].stem if eval_ckpts else "v4.1"
+
+        models: List[OmniPhysNet] = []
+        loaded_names: List[str] = []
+        for ck in eval_ckpts:
+            m = OmniPhysNet.from_pretrained(str(ck), device=dev_str).eval()
+            models.append(m)
+            loaded_names.append(ck.name)
+        return models, ver_label, ", ".join(loaded_names)
 
     @staticmethod
     @torch.no_grad()

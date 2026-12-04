@@ -111,3 +111,43 @@ def test_omniphys_transfer_competitor_weights():
         model = OmniPhysNet(in_channels=28, cond_dim=8)
         transferred = model.load_competitor_weights(ckpt_path)
         assert transferred >= 2
+
+
+def test_omniphys_v4_clean_bp_roundtrip(tmp_path):
+    """Verify v4 clean-bandpass detrended spectral path trains, serializes, and preserves legacy defaults."""
+    model = OmniPhysNet(
+        in_channels=28,
+        cond_dim=8,
+        hr_bin_w=1,
+        use_cm_chrom=True,
+        clean_spec_bp=True,
+        spec_temp=2.0,
+    )
+    t = torch.linspace(0.0, 5.0, 150)
+    slow_drift = 25.0 * torch.sin(2.0 * torch.pi * 0.25 * t) + 10.0 * t
+    cardiac_78 = 0.8 * torch.sin(2.0 * torch.pi * 1.30 * t)
+    x = torch.zeros(2, 28, 150)
+    for z in range(7):
+        x[:, z * 4 + 1, :] = slow_drift + cardiac_78
+        x[:, z * 4 + 3, :] = slow_drift + cardiac_78
+    cond = torch.randn(2, 8)
+    out = model(x, cond=cond)
+    assert out["hr"]["fused"].shape == (2,)
+    assert torch.isfinite(out["hr"]["fused"]).all()
+
+    loss = OmniPhysComprehensiveLoss(fs=30.0, hr_bin_w=1)(out, gt_hr=torch.tensor([78.0, 78.0]))["loss_total"]
+    loss.backward()
+    assert any(p.grad is not None and torch.isfinite(p.grad).all() for p in model.parameters())
+
+    p_ckpt = tmp_path / "v4_test.pt"
+    torch.save({"model_state_dict": model.state_dict(), "arch": model.get_arch_config()}, str(p_ckpt))
+    reloaded = OmniPhysNet.from_pretrained(str(p_ckpt))
+    assert reloaded.clean_spec_bp is True
+    assert reloaded.spec_temp == 2.0
+
+    # Legacy checkpoint without clean_spec_bp in arch config defaults safely to False / 1.0
+    p_legacy = tmp_path / "v3_legacy.pt"
+    torch.save({"model_state_dict": model.state_dict(), "arch": {"hr_bin_w": 1, "use_cm_chrom": True}}, str(p_legacy))
+    legacy = OmniPhysNet.from_pretrained(str(p_legacy))
+    assert legacy.clean_spec_bp is False
+    assert legacy.spec_temp == 1.0

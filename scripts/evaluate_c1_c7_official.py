@@ -151,47 +151,14 @@ def _evaluate_subset(
 
 
 def run_c1_c7_benchmark(ckpt_path: Optional[str] = None):
-    print("=== COMMENCING OFFICIAL IEEE SPC 2027 C1 - C7 BENCHMARK (V3.1) ===")
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"Executing on compute device: {device}")
-
     ckpt_dir = Path(ROOT) / "models" / "checkpoints"
-    candidates = [
-        ckpt_dir / "omniphys_v3_rank1_best.pt",
-        ckpt_dir / "omniphys_v2_rank1_best.pt",
-        ckpt_dir / "omniphys_round1_quality_best.pt",
-        ckpt_dir / "omniphys_continuous_best.pt",
-        ckpt_dir / "omniphys_round1_champion.pt",
-        ckpt_dir / "omniphys_clinical_final.pt",
-        ckpt_dir / "omniphys_clinical_best.pt",
-        ckpt_dir / "omniphys_best.pt",
-    ]
-    v32_folds = sorted(ckpt_dir.glob("omniphys_v32_fold*.pt"))
-    v3_folds = sorted(ckpt_dir.glob("omniphys_v3_fold*.pt"))
-    v2_folds = sorted(ckpt_dir.glob("omniphys_v2_fold*.pt"))
-    fold_ckpts = v32_folds if v32_folds else (v3_folds if v3_folds else v2_folds)
-    ver_label = "v3.2" if v32_folds else ("v3.1" if v3_folds else "v2.1")
-    if ckpt_path is not None and Path(ckpt_path).exists():
-        eval_ckpts = [Path(ckpt_path)]
-    elif fold_ckpts:
-        eval_ckpts = fold_ckpts
-    else:
-        eval_ckpts = [next((c for c in candidates if c.exists()), candidates[-1])]
-
-    ckpt_label = ", ".join(c.name for c in eval_ckpts)
+    models, ver_label, ckpt_label = OmniPhysNet.load_best_ensemble(
+        ckpt_dir, device=device, ckpt_path=ckpt_path
+    )
+    print(f"=== COMMENCING OFFICIAL IEEE SPC 2027 C1 - C7 BENCHMARK ({ver_label.upper()}) ===")
+    print(f"Executing on compute device: {device}")
     print(f"Loading evaluated checkpoint(s): {ckpt_label}")
-    models = []
-    for ck in eval_ckpts:
-        m = OmniPhysNet.from_pretrained(
-            str(ck),
-            device=str(device),
-            in_channels=28,
-            cond_dim=8,
-            latent_dim=64,
-            ssm_state_dim=16,
-        )
-        m.eval()
-        models.append(m)
 
     organizer_dir = Path(ROOT) / "data" / "cached_features" / "organizer"
     all_org_files = sorted(list(organizer_dir.glob("*.npz")))
@@ -310,6 +277,7 @@ def run_c1_c7_benchmark(ckpt_path: Optional[str] = None):
     with open(json_file, "w", encoding="utf-8") as fp:
         json.dump(
             {
+                "version": ver_label,
                 "checkpoint": ckpt_label,
                 "full_cohort": benchmark_results,
                 "heldout_disjoint": heldout_results,
