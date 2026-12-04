@@ -535,6 +535,90 @@ def evaluate_fused_mae(model: OmniPhysNet, loader: Optional[DataLoader], device:
     return err_sum / max(1, count)
 
 
+def _evaluate_val_suite(
+    model: OmniPhysNet,
+    val_loaders: Dict[str, Optional[DataLoader]],
+    device: torch.device,
+) -> Tuple[float, float, float, float, float, float, float]:
+    """Compute C1/C5/C7/MCD/UBFC internal-val MAEs and composite score."""
+    m_clean = evaluate_fused_mae(model, val_loaders["clean"], device)
+    m_c1 = evaluate_fused_mae(model, val_loaders["c1"], device)
+    m_c5 = evaluate_fused_mae(model, val_loaders["c5"], device)
+    m_c7 = evaluate_fused_mae(model, val_loaders["c7"], device)
+    m_mcd = evaluate_fused_mae(model, val_loaders["mcd"], device)
+    m_ubfc = evaluate_fused_mae(model, val_loaders["ubfc"], device)
+    m_comp = (
+        0.25 * m_clean
+        + 0.15 * m_c1
+        + 0.15 * m_c5
+        + 0.15 * m_c7
+        + 0.15 * m_mcd
+        + 0.15 * m_ubfc
+    )
+    return m_clean, m_c1, m_c5, m_c7, m_mcd, m_ubfc, m_comp
+
+
+def _compute_fold_sample_weights(
+    samples: List[Dict[str, Any]],
+    balanced_hr_bands: bool = False,
+) -> torch.Tensor:
+    """Compute patient-domain balanced WeightedRandomSampler weights, optionally inverse-weighting HR bands."""
+    def _dom(fp: str) -> str:
+        if "ubfc" in fp:
+            return "ubfc"
+        if "mcd_real" in fp:
+            return "mcd"
+        if "organizer" in fp:
+            return "org"
+        return "bias"
+
+    dom_ratios = (
+        {"org": 0.34, "ubfc": 0.24, "bias": 0.16, "mcd": 0.26}
+        if balanced_hr_bands
+        else {"org": 0.36, "ubfc": 0.24, "bias": 0.18, "mcd": 0.22}
+    )
+    dom_tags = [_dom(s["file"]) for s in samples]
+    band_edges = np.array([65.0, 76.0, 88.0, 102.0], dtype=np.float32)
+
+    if balanced_hr_bands:
+        band_idx = [int(np.digitize(float(s["gt_pr"]), band_edges)) for s in samples]
+        dom_band_counts: Dict[str, List[int]] = {d: [0, 0, 0, 0, 0] for d in dom_ratios}
+        dom_totals: Dict[str, int] = {d: 0 for d in dom_ratios}
+        for d, b in zip(dom_tags, band_idx):
+            dom_band_counts[d][b] += 1
+            dom_totals[d] += 1
+        dom_band_mult: Dict[str, List[float]] = {}
+        for d, counts in dom_band_counts.items():
+            n_active = max(1, sum(1 for c in counts if c > 0))
+            tot_d = max(1, dom_totals[d])
+            dom_band_mult[d] = [
+                float(np.clip(tot_d / (n_active * max(1, c)), 0.55, 2.80)) for c in counts
+            ]
+    else:
+        band_idx = []
+        dom_band_mult = {}
+
+    raw_w = []
+    for i, (s, d) in enumerate(zip(samples, dom_tags)):
+        ent_s = ClinicalNPZDataset._FILE_CACHE.get(s["file"])
+        age_s = float(ent_s["cond"][3]) if ent_s else 30.0
+        if balanced_hr_bands:
+            w_mult = dom_band_mult[d][band_idx[i]]
+            if age_s >= 45.0:
+                w_mult *= 1.30
+        else:
+            w_mult = 1.0
+            if d in ("mcd", "org", "bias") and (age_s >= 45.0 or s["gt_pr"] < 65.0 or s["gt_pr"] > 100.0):
+                w_mult = 1.5
+        raw_w.append(w_mult)
+
+    dom_sums = {d: max(1e-6, sum(w for w, dt in zip(raw_w, dom_tags) if dt == d)) for d in dom_ratios}
+    return torch.tensor(
+        [dom_ratios[d] * w / dom_sums[d] for w, d in zip(raw_w, dom_tags)],
+        dtype=torch.double,
+    )
+
+
 def _train_phase(
     model: OmniPhysNet,
     train_loader: DataLoader,
@@ -550,11 +634,20 @@ def _train_phase(
     phase_name: str,
     epoch_offset: int = 0,
     total_budget: int = 140,
+    weight_decay: float = 2e-4,
+    input_noise_std: float = 0.0,
+    roi_drop_prob: float = 0.0,
+    ema_decay: float = 0.0,
 ) -> Tuple[float, int]:
-    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=2e-4)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max_epochs, eta_min=lr * 0.03)
     no_improve = 0
     ep_executed = 0
+    ema_sd = (
+        {k: v.detach().clone() for k, v in model.state_dict().items()}
+        if ema_decay > 0.0
+        else None
+    )
 
     for ep in range(1, max_epochs + 1):
         ep_executed = ep
@@ -572,6 +665,15 @@ def _train_phase(
             fitz_idx = batch["fitz_idx"].to(device)
             has_real = batch["has_real_wave"].to(device)
 
+            if input_noise_std > 0.0:
+                c28 = c28 + torch.randn_like(c28) * input_noise_std
+            if roi_drop_prob > 0.0:
+                drop_mask = torch.rand(c28.shape[0], device=device) < roi_drop_prob
+                if drop_mask.any():
+                    zones = torch.randint(1, 7, (int(drop_mask.sum().item()),), device=device)
+                    for b_i, z_i in zip(torch.nonzero(drop_mask, as_tuple=False).squeeze(-1).tolist(), zones.tolist()):
+                        c28[b_i, z_i * 4 : (z_i + 1) * 4, :] = 0.0
+
             optimizer.zero_grad()
             preds = model(c28, cond=cond)
             loss_dict = criterion(
@@ -587,33 +689,43 @@ def _train_phase(
             torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=2.0)
             optimizer.step()
 
+            if ema_sd is not None:
+                with torch.no_grad():
+                    for k, v in model.state_dict().items():
+                        if v.is_floating_point():
+                            ema_sd[k].mul_(ema_decay).add_(v.detach(), alpha=1.0 - ema_decay)
+                        else:
+                            ema_sd[k].copy_(v)
+
             total_loss += float(loss.item())
             n_batches += 1
 
         scheduler.step()
         avg_loss = total_loss / max(1, n_batches)
 
-        m_clean = evaluate_fused_mae(model, val_loaders["clean"], device)
-        m_c1 = evaluate_fused_mae(model, val_loaders["c1"], device)
-        m_c5 = evaluate_fused_mae(model, val_loaders["c5"], device)
-        m_c7 = evaluate_fused_mae(model, val_loaders["c7"], device)
-        m_mcd = evaluate_fused_mae(model, val_loaders["mcd"], device)
-        m_ubfc = evaluate_fused_mae(model, val_loaders["ubfc"], device)
-        m_comp = (
-            0.25 * m_clean
-            + 0.15 * m_c1
-            + 0.15 * m_c5
-            + 0.15 * m_c7
-            + 0.15 * m_mcd
-            + 0.15 * m_ubfc
-        )
+        m_clean, m_c1, m_c5, m_c7, m_mcd, m_ubfc, m_comp = _evaluate_val_suite(model, val_loaders, device)
+        ema_tag = ""
+        save_sd = None
+        if ema_sd is not None and ep >= 2:
+            cur_sd = {k: v.detach().clone() for k, v in model.state_dict().items()}
+            model.load_state_dict(ema_sd, strict=True)
+            e_vals = _evaluate_val_suite(model, val_loaders, device)
+            model.load_state_dict(cur_sd, strict=True)
+            if e_vals[6] < m_comp:
+                m_clean, m_c1, m_c5, m_c7, m_mcd, m_ubfc, m_comp = e_vals
+                save_sd = {k: v.detach().cpu().clone() for k, v in ema_sd.items()}
+                ema_tag = " [EMA]"
+            else:
+                save_sd = {k: v.detach().cpu().clone() for k, v in cur_sd.items()}
+        else:
+            save_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
 
         improved = m_comp < best_comp - 1e-4
         if improved:
             best_comp = m_comp
             no_improve = 0
             payload = {
-                "model_state_dict": model.state_dict(),
+                "model_state_dict": save_sd,
                 "arch": model.get_arch_config(),
                 "epoch": global_ep,
                 "phase": phase_name,
@@ -627,10 +739,10 @@ def _train_phase(
             }
             for cp in ckpt_paths:
                 torch.save(payload, str(cp))
-            mark = "★ BEST"
+            mark = f"★ BEST{ema_tag}"
         else:
             no_improve += 1
-            mark = f"wait {no_improve}/{patience}"
+            mark = f"wait {no_improve}/{patience}{ema_tag}"
 
         print(
             f"[{phase_name} Ep {ep:02d}/{max_epochs}] Loss={avg_loss:.4f} | "
@@ -710,17 +822,26 @@ def run_training_loop(
 ):
     device = torch.device(device_str)
     arch_l = arch_version.lower()
-    is_v4 = arch_l == "v4"
-    is_v3 = arch_l in ("v3", "v4")
+    is_v5 = arch_l == "v5"
+    is_v4 = arch_l in ("v4", "v5")
+    is_v3 = arch_l in ("v3", "v4", "v5")
     hr_bin_w = 1 if is_v3 else 2
     use_cm_chrom = is_v3
     clean_spec_bp = is_v4
-    spec_temp = 2.0 if is_v4 else 1.0
-    tag_ver = save_tag if save_tag else ("v4" if is_v4 else ("v3" if is_v3 else "v2"))
+    spec_temp = 2.2 if is_v5 else (2.0 if is_v4 else 1.0)
+    prior_scale = 0.20 if is_v5 else 1.0
+    bin_proj_scale = 0.70 if is_v5 else 0.5
+    wave_proj_scale = 0.60 if is_v5 else 0.5
+    direct_hr_blend = 0.05 if is_v5 else 0.15
+    tag_ver = save_tag if save_tag else ("v5" if is_v5 else ("v4" if is_v4 else ("v3" if is_v3 else "v2")))
     tag = (
-        f"{tag_ver.upper()} (141-bin + CHROM + CleanBP-PSD)"
-        if is_v4
-        else (f"{tag_ver.upper()} (141-bin + CHROM, In-Phase)" if is_v3 else "V2.1")
+        f"{tag_ver.upper()} (141-bin + CHROM + CleanBP-PSD + PriorSuppress)"
+        if is_v5
+        else (
+            f"{tag_ver.upper()} (141-bin + CHROM + CleanBP-PSD)"
+            if is_v4
+            else (f"{tag_ver.upper()} (141-bin + CHROM, In-Phase)" if is_v3 else "V2.1")
+        )
     )
     print(f"=== INITIALIZING RANK-1 OMNIPHYS {tag} ({n_ensemble_folds}-FOLD ENSEMBLE) ON {device} ===", flush=True)
 
@@ -756,8 +877,9 @@ def run_training_loop(
     criterion = OmniPhysComprehensiveLoss(
         fs=CANONICAL_FS,
         hr_bin_w=hr_bin_w,
-        bin_sigma=1.5 if is_v3 else 2.5,
+        bin_sigma=1.25 if is_v5 else (1.5 if is_v3 else 2.5),
         lambda_octave=0.35 if is_v3 else 0.0,
+        lambda_fairness=0.30 if is_v5 else 0.25,
     ).to(device)
 
     for fold_idx in range(n_ensemble_folds):
@@ -778,28 +900,7 @@ def run_training_loop(
         iv_mcd_ds = ClinicalNPZDataset(mcd_iv, window_size=CANONICAL_WINDOW, stride=600, augment=False) if mcd_iv else None
         iv_ubfc_ds = ClinicalNPZDataset(ubfc_iv, window_size=CANONICAL_WINDOW, stride=90, augment=False) if ubfc_iv else None
 
-        def _dom(fp: str) -> str:
-            if "ubfc" in fp: return "ubfc"
-            if "mcd_real" in fp: return "mcd"
-            if "organizer" in fp: return "org"
-            return "bias"
-
-        dom_ratios = {"org": 0.36, "ubfc": 0.24, "bias": 0.18, "mcd": 0.22}
-        dom_tags = [_dom(s["file"]) for s in train_ds.samples]
-        raw_w = []
-        for s, d in zip(train_ds.samples, dom_tags):
-            w_mult = 1.0
-            if d in ("mcd", "org", "bias"):
-                ent_s = ClinicalNPZDataset._FILE_CACHE.get(s["file"])
-                age_s = float(ent_s["cond"][3]) if ent_s else 30.0
-                if age_s >= 45.0 or s["gt_pr"] < 65.0 or s["gt_pr"] > 100.0:
-                    w_mult = 1.5
-            raw_w.append(w_mult)
-        dom_sums = {d: max(1e-6, sum(w for w, dt in zip(raw_w, dom_tags) if dt == d)) for d in dom_ratios}
-        sample_weights = torch.tensor(
-            [dom_ratios[d] * w / dom_sums[d] for w, d in zip(raw_w, dom_tags)],
-            dtype=torch.double,
-        )
+        sample_weights = _compute_fold_sample_weights(train_ds.samples, balanced_hr_bands=is_v5)
         sampler = torch.utils.data.WeightedRandomSampler(
             sample_weights, num_samples=min(num_samples_per_epoch, len(train_ds)), replacement=True
         )
@@ -828,6 +929,10 @@ def run_training_loop(
             use_cm_chrom=use_cm_chrom,
             clean_spec_bp=clean_spec_bp,
             spec_temp=spec_temp,
+            prior_scale=prior_scale,
+            bin_proj_scale=bin_proj_scale,
+            wave_proj_scale=wave_proj_scale,
+            direct_hr_blend=direct_hr_blend,
         ).to(device)
         if init_prefix:
             init_ckpt = ckpt_dir / f"{init_prefix}{fold_idx}.pt"
@@ -836,6 +941,11 @@ def run_training_loop(
                 model.load_state_dict(ck0["model_state_dict"], strict=False)
                 print(f"  [WarmStart] Initialized Fold {fold_idx} from {init_ckpt.name}", flush=True)
         best_fold_comp = 1e9
+        wd_use = 5e-4 if is_v5 else 2e-4
+        noise_use = 0.03 if is_v5 else 0.0
+        drop_use = 0.10 if is_v5 else 0.0
+        ema_s1 = 0.995 if is_v5 else 0.0
+        ema_s2 = 0.990 if is_v5 else 0.0
         best_fold_comp, used_ep = _train_phase(
             model=model,
             train_loader=train_loader,
@@ -851,6 +961,10 @@ def run_training_loop(
             phase_name=f"Fold{fold_idx}-S1",
             epoch_offset=0,
             total_budget=epochs + polish_epochs,
+            weight_decay=wd_use,
+            input_noise_std=noise_use,
+            roi_drop_prob=drop_use,
+            ema_decay=ema_s1,
         )
 
         if polish_epochs > 0 and fold_ckpt.exists():
@@ -871,6 +985,10 @@ def run_training_loop(
                 phase_name=f"Fold{fold_idx}-S2",
                 epoch_offset=used_ep,
                 total_budget=used_ep + polish_epochs,
+                weight_decay=wd_use,
+                input_noise_std=noise_use * 0.5,
+                roi_drop_prob=drop_use,
+                ema_decay=ema_s2,
             )
 
         fold_scores.append(best_fold_comp)
@@ -891,7 +1009,7 @@ def run_training_loop(
 if __name__ == "__main__":
     import argparse
     ap = argparse.ArgumentParser()
-    ap.add_argument("--arch", type=str, default="v3", choices=["v2", "v3", "v4"])
+    ap.add_argument("--arch", type=str, default="v3", choices=["v2", "v3", "v4", "v5"])
     ap.add_argument("--folds", type=int, default=5)
     ap.add_argument("--epochs", type=int, default=60)
     ap.add_argument("--polish", type=int, default=25)

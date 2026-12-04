@@ -151,3 +151,47 @@ def test_omniphys_v4_clean_bp_roundtrip(tmp_path):
     legacy = OmniPhysNet.from_pretrained(str(p_legacy))
     assert legacy.clean_spec_bp is False
     assert legacy.spec_temp == 1.0
+
+
+
+def test_omniphys_v5_prior_suppress_roundtrip(tmp_path):
+    torch.manual_seed(7)
+    x = torch.randn(2, 28, 150)
+    cond = torch.randn(2, 8)
+    model = OmniPhysNet(
+        hr_bin_w=1,
+        use_cm_chrom=True,
+        clean_spec_bp=True,
+        spec_temp=2.2,
+        prior_scale=0.20,
+        bin_proj_scale=0.70,
+        wave_proj_scale=0.60,
+        direct_hr_blend=0.05,
+    )
+    model.eval()
+    with torch.no_grad():
+        out1 = model(x, cond)
+
+    assert out1["hr"]["bin_logits"].shape == (2, 141)
+    arch = model.get_arch_config()
+    assert arch["prior_scale"] == 0.20
+    assert arch["direct_hr_blend"] == 0.05
+
+    ckpt_path = tmp_path / "v5_roundtrip.pt"
+    torch.save({"model_state_dict": model.state_dict(), "arch": arch}, str(ckpt_path))
+
+    reloaded = OmniPhysNet.from_pretrained(str(ckpt_path), device="cpu")
+    reloaded.eval()
+    assert reloaded.prior_scale == 0.20
+    assert reloaded.bin_proj_scale == 0.70
+    assert reloaded.wave_proj_scale == 0.60
+    assert reloaded.direct_hr_blend == 0.05
+    with torch.no_grad():
+        out2 = reloaded(x, cond)
+    assert torch.allclose(out1["hr"]["fused"], out2["hr"]["fused"], atol=1e-5)
+
+    legacy = OmniPhysNet()
+    assert legacy.prior_scale == 1.0
+    assert legacy.bin_proj_scale == 0.5
+    assert legacy.wave_proj_scale == 0.5
+    assert legacy.direct_hr_blend == 0.15

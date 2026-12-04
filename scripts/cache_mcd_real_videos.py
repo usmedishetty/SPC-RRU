@@ -226,7 +226,12 @@ def main():
     parser.add_argument("--workers", type=int, default=4, help="Parallel streaming workers")
     parser.add_argument("--max-frames", type=int, default=2400, help="Max frames per video (80s @ 30fps)")
     parser.add_argument("--out-subdir", type=str, default="mcd_real", help="Output folder under data/cached_features/")
+    parser.add_argument("--priority-extreme", action="store_true", help="Prioritize extreme HR (<65 or >100) and post-exercise clips")
     args = parser.parse_args()
+
+    from scripts.train_clinical_omniphys import collect_quality_real_recordings, get_subject_group_id
+    _, held_files = collect_quality_real_recordings(True, True, True, True)
+    test_gids = {get_subject_group_id(p) for p in held_files}
 
     base_cache = ROOT / "data" / "cached_features"
     out_dir = base_cache / args.out_subdir
@@ -241,11 +246,19 @@ def main():
 
     db = pd.read_csv(str(ROOT / "data" / "mcd_rppg" / "db.csv"))
     # Prioritize compact USBVideo (28 MB, off-axis) + FullHDwebcam (77 MB, front)
-    # Put all elderly subjects (age >= 50) + wide before/after diversity first
     sub = db[db["camera"].isin(["USBVideo", "FullHDwebcam"])].copy()
-    sub["is_elderly"] = (sub["age"].fillna(30.0) >= 50.0).astype(int)
+    sub["is_elderly"] = (sub["age"].fillna(30.0) >= 45.0).astype(int)
     sub["is_usb"] = (sub["camera"] == "USBVideo").astype(int)
-    sub = sub.sort_values(by=["is_elderly", "is_usb", "patient_id", "video"], ascending=[False, False, True, True])
+    if args.priority_extreme:
+        p_val = sub["pulse"].fillna(80.0)
+        sub["is_ext_hr"] = ((p_val < 65.0) | (p_val > 100.0)).astype(int)
+        sub["is_after"] = (sub["step"].astype(str) == "after").astype(int)
+        sub = sub.sort_values(
+            by=["is_elderly", "is_ext_hr", "is_after", "is_usb", "patient_id", "video"],
+            ascending=[False, False, False, False, True, True],
+        )
+    else:
+        sub = sub.sort_values(by=["is_elderly", "is_usb", "patient_id", "video"], ascending=[False, False, True, True])
 
     already = {p.name for p in out_dir.glob("*.npz")}
     for d in dedup_dirs:
@@ -256,6 +269,8 @@ def main():
         pid = int(r["patient_id"])
         cam = str(r["camera"]).strip()
         state = "after" if "after" in str(r["video"]).strip() else "before"
+        if f"mcd_{pid}" in test_gids or f"mcd_real_{pid}" in test_gids:
+            continue
         if f"mcd_real_{pid}_{cam}_{state}.npz" not in already:
             pending_rows.append(r.to_dict())
 

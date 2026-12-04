@@ -404,6 +404,10 @@ class OmniPhysNet(nn.Module):
         use_cm_chrom: bool = False,
         clean_spec_bp: bool = False,
         spec_temp: float = 1.0,
+        prior_scale: float = 1.0,
+        bin_proj_scale: float = 0.5,
+        wave_proj_scale: float = 0.5,
+        direct_hr_blend: float = 0.15,
     ):
         super().__init__()
         self.in_channels = in_channels
@@ -413,6 +417,10 @@ class OmniPhysNet(nn.Module):
         self.use_cm_chrom = bool(use_cm_chrom)
         self.clean_spec_bp = bool(clean_spec_bp)
         self.spec_temp = float(spec_temp)
+        self.prior_scale = float(prior_scale)
+        self.bin_proj_scale = float(bin_proj_scale)
+        self.wave_proj_scale = float(wave_proj_scale)
+        self.direct_hr_blend = float(direct_hr_blend)
 
         # Metadata conditioning embedding (ITA, lux, fps, age, sbp, dbp, spo2, occlusion)
         self.cond_embed = nn.Sequential(
@@ -538,6 +546,10 @@ class OmniPhysNet(nn.Module):
             "use_cm_chrom": self.use_cm_chrom,
             "clean_spec_bp": self.clean_spec_bp,
             "spec_temp": self.spec_temp,
+            "prior_scale": self.prior_scale,
+            "bin_proj_scale": self.bin_proj_scale,
+            "wave_proj_scale": self.wave_proj_scale,
+            "direct_hr_blend": self.direct_hr_blend,
         }
 
     @classmethod
@@ -655,7 +667,11 @@ class OmniPhysNet(nn.Module):
         h_hr = F.gelu(self.hr_feat(fused_base) + self.hr_freq_proj(ac_freq_ctx))
         hr_out = self.hr_head(h_hr)
         hr_pred = torch.sigmoid(hr_out[:, 0]) * 138.0 + 42.0
-        bin_logits = self.hr_bin_head(h_hr) + 0.5 * self.hr_bin_proj(spec_logits) + 0.5 * w_logits
+        bin_logits = (
+            self.prior_scale * self.hr_bin_head(h_hr)
+            + self.bin_proj_scale * self.hr_bin_proj(spec_logits)
+            + self.wave_proj_scale * w_logits
+        )
 
         # Confidence-gated mixture over [spec, bin, wave] probability distributions
         p_spec = F.softmax(spec_logits.float(), dim=-1)
@@ -674,7 +690,7 @@ class OmniPhysNet(nn.Module):
             + head_weights[:, 2:3] * p_wave
         )
         prob_fused_hr, mix_conf = self._decode_probs(p_mix)
-        hr_fused = 0.85 * prob_fused_hr + 0.15 * hr_pred
+        hr_fused = (1.0 - self.direct_hr_blend) * prob_fused_hr + self.direct_hr_blend * hr_pred
 
         # Optical Cues for SpO2 & BP
         dc_r = torch.mean(x_channels[:, 0, :], dim=-1) + 1e-4
