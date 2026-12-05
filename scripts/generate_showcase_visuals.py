@@ -419,7 +419,7 @@ def build_benchmark_and_ba_figures(models: List[OmniPhysNet], device: torch.devi
         <rect x="164" y="40" width="10" height="10" fill="#2ca02c"/><text x="178" y="49" font-size="9.5" fill="#111827">Held-Out Clin (47)</text>
         <rect x="280" y="40" width="10" height="10" fill="#ff7f0e"/><text x="294" y="49" font-size="9.5" fill="#111827">UBFC (8)</text>
         <rect x="352" y="40" width="10" height="10" fill="#7c3aed"/><text x="366" y="49" font-size="9.5" fill="#111827">MCD+Bias (38)</text>
-        <line x1="452" y1="45" x2="470" y2="45" stroke="#d62728" stroke-width="1.8" stroke-dasharray="4,3"/><text x="475" y="49" font-size="9.5" fill="#d62728" font-weight="600">Team-Kalman MM-HE (11.64)</text>
+        <line x1="452" y1="45" x2="470" y2="45" stroke="#d62728" stroke-width="1.8" stroke-dasharray="4,3"/><text x="475" y="49" font-size="9.5" fill="#d62728" font-weight="600">MM-HE Reference (11.64)</text>
       </svg>
     </body></html>"""
     _render_svg_plot_to_png(html_bench, ASSETS_DIR / "benchmark_c1_c7_mae.png", width=1360, height=580)
