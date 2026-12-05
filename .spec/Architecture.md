@@ -6,31 +6,29 @@
 ## 1. Pipeline Overview
 
 ```mermaid
-flowchart LR
-    IN["RGB Video Stream + dt"] --> TRK["FacialROITracker\n(Kalman + Upper-Face Re-ID, C3)"]
-    TRK --> RET["RetinexDecomposer\n(Luminance LC-MSR, C1)"]
-    RET --> ITA["ITASkinClassifier\n(CIE Lab ITA + sigma_ITA, C2)"]
-    RET --> OCC["MaskOcclusionDetector\n(Lab Cheek Gate, C7)"]
-    ITA --> C28["28-Ch 7-Zone Tensor\n([R, G, B, POS] @ 30Hz)"]
-    OCC --> C28
+flowchart TD
+    subgraph S1["1. Preprocessing Front-End (RGB Video + dt)"]
+        direction LR
+        S1A["Kalman + Re-ID\nTracker (C3)"] --> S1B["Luminance\nLC-MSR (C1)"]
+        S1B --> S1C["CIE Lab ITA (C2)\n& Mask Gate (C7)"]
+        S1C --> S1D["28-Ch Tensor\n(7 Zones @ 30 Hz)"]
+    end
 
-    C28 --> CZE["CrossZoneVascularEncoder\n(+Per-Zone CHROM & CleanBP PSD)"]
-    C28 --> TCN["4x Causal Depthwise TCN\n(Dilations d=1,2,4,8 + ITA-FiLM)"]
-    CZE --> SUM(("+"))
-    TCN --> SUM
+    subgraph S2["2. OmniPhysNet Backbone (292k params/fold)"]
+        direction LR
+        S2A["Cross-Zone Attn + CHROM\n& 4x Causal TCN"] --> S2B["2x ZOH Diagonal\nSSM (C5)"]
+        S2B --> S2C["Factorized Attn (C6)\n+ BVP Head"]
+        S2C --> S2D["141-Bin Spectral-\nHarmonic Head"]
+    end
 
-    SUM --> SSM["2x Continuous-Time ZOH SSM\n(O(log L) Parallel Scan, C5)"]
-    SSM --> ATT["FactorizedPhysAttention\n(Rank-8 Hemodynamic Filter)"]
-    ATT --> BVP["Waveform Head -> BVP(t)\n& 8192-pt CleanBP FFT Logits"]
-    BVP --> SPEC["SpectralHarmonicHead\n(141 1-BPM Bins + 2f/0.5f)"]
-    CZE --> SPEC
+    subgraph S3["3. Hybrid Fusion, Smoothing & Export"]
+        direction LR
+        S3A["30-Fold Inv-Var\n+ Entropy Fusion"] --> S3C["Confidence-Gated Router\n(+ POS Fallback & CRLB)"]
+        S3C --> S3D["Viterbi Smoother\n(<= 8 BPM/s)"]
+        S3D --> S3E["Round1_*.mat (v7.3)\n+ CSV + MP4"]
+    end
 
-    SPEC --> FUSE["Inv-Var + Neg-Entropy\n30-Fold Ensemble Fusion (v5.3)"]
-    TRK --> CLS["Classical POS + Harmonic\nComb Fallback + CRLB"]
-    FUSE --> RTR["ConfidenceGatedRouter\n(DEEP / BLEND / FALLBACK)"]
-    CLS --> RTR
-    RTR --> VIT["Viterbi Path Decoder\n(|dHR/dt| <= 8 BPM/s)"]
-    VIT --> OUT["Round1_*.mat (v7.3)\n+ CSVs + MP4 Bundle"]
+    S1 --> S2 --> S3
 ```
 
 ---
