@@ -1,11 +1,4 @@
-"""
-Official IEEE Signal Processing Cup 2027 - Phase 1 Final Submission Packaging Script.
-Team: FemtoSecSazz (Team ID: 28898)
-Challenge: FaceVitals: Contactless, Bias-Robust Estimation of Heart Rate from RGB Facial Videos
-
-Assembles, verifies, and packages official deliverables with /Round1_Baseline/ hierarchy into:
-results/IEEE_SPC_2027_FemtoSecSazz_Round1_Submission.zip
-"""
+"""Packages Round 1 deliverables, reports, and checksums into the submission zip."""
 
 import hashlib
 import json
@@ -32,10 +25,7 @@ def sha256_file(filepath: Path) -> str:
 
 
 def package_final_submission():
-    print("=================================================================")
-    print("ASSEMBLING OFFICIAL IEEE SP CUP 2027 PHASE 1 SUBMISSION PACKAGE")
-    print("Team ID: 28898 | Team Name: FemtoSecSazz")
-    print("=================================================================")
+    print("Assembling Round 1 submission archive (Team 28898 / FemtoSecSazz)...")
 
     sub_pkg_dir = ROOT / "results" / "submission_package"
     report_dir = ROOT / "report"

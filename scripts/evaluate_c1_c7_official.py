@@ -1,13 +1,4 @@
-"""
-Official IEEE SPC 2027 Phase 1 Constraint Benchmark Engine (C1 - C7).
-Evaluates OmniPhysNet v2 (Cross-Zone Vascular Attention + Spectral-Harmonic
-Continuous-Time State-Space ODE + Confidence Fusion + Viterbi) across:
-  1. Full Sri Ramachandra Hospital Clinical Cohort (192 recordings)
-  2. Held-Out Unseen Patient Clinical Validation Split (strictly patient-disjoint)
-  3. Held-Out Unseen Clean Lab Validation Split (UBFC-rPPG, when cached)
-
-Outputs results/c1_c7_official_benchmark.md and results/c1_c7_official_benchmark.json.
-"""
+"""Evaluates OmniPhysNet across C1-C7 constraints on clinical, UBFC, and MCD+Bias cohorts."""
 
 import argparse
 import json

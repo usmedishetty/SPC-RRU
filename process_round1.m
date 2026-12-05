@@ -1,9 +1,4 @@
-%% FaceVitals: 2027 IEEE Signal Processing Cup (Round 1 Processing Pipeline)
-% Theme: Equitable, Edge-Deployable Camera-Based Vital Sign Monitoring
-% Sponsoring Organizations: IEEE Signal Processing Society & MathWorks
-%
-% This script implements end-to-end Heart Rate extraction from raw facial video
-% using MathWorks toolboxes (Computer Vision, Signal Processing, Image Processing).
+% Round 1 MATLAB rPPG processing pipeline.
 
 function results = process_round1(video_path, ref_path, output_mat_path, condition_tag, constraint_tag)
     if nargin < 1 || isempty(video_path)
@@ -24,7 +19,6 @@ function results = process_round1(video_path, ref_path, output_mat_path, conditi
 
     fprintf('[FaceVitals MATLAB] Processing video: %s\n', video_path);
 
-    %% 1. Ingest Video via VideoReader
     vr = VideoReader(video_path);
     fps = vr.FrameRate;
     total_frames = vr.NumFrames;
@@ -33,8 +27,6 @@ function results = process_round1(video_path, ref_path, output_mat_path, conditi
 
     fprintf('Video specs: %dx%d @ %.1f fps, %d frames\n', width, height, fps, total_frames);
 
-    %% 2. Initialize Face Detection & ROI Tracking
-    % Use Computer Vision Toolbox Cascade Object Detector
     face_detector = vision.CascadeObjectDetector('FrontalFaceCART', 'MinSize', [32 32]);
 
     raw_frames = zeros(total_frames, height, width, 3, 'uint8');
@@ -48,14 +40,11 @@ function results = process_round1(video_path, ref_path, output_mat_path, conditi
         frame = readFrame(vr);
         raw_frames(frame_idx, :, :, :) = frame;
 
-        % Detect face
         bboxes = step(face_detector, frame);
         if ~isempty(bboxes)
-            % Pick largest face
             areas = bboxes(:, 3) .* bboxes(:, 4);
             [~, max_idx] = max(areas);
             current_face = bboxes(max_idx, :);
-            % Temporal smoothing (alpha = 0.7)
             face_box = round(0.7 * current_face + 0.3 * prev_face);
             prev_face = face_box;
         else
@@ -64,17 +53,13 @@ function results = process_round1(video_path, ref_path, output_mat_path, conditi
 
         fx = face_box(1); fy = face_box(2); fw = face_box(3); fh = face_box(4);
 
-        % Compute relative-fraction ROIs:
-        % Forehead: top 18% of face
         fh_w = round(fw * 0.45); fh_h = round(fh * 0.18);
         fh_x = fx + round(fw * 0.275); fh_y = max(1, fy + round(fh * 0.10));
 
-        % Cheeks: middle cheeks
         ck_w = round(fw * 0.22); ck_h = round(fh * 0.22);
         lc_x = fx + round(fw * 0.15); lc_y = fy + round(fh * 0.52);
         rc_x = fx + round(fw * 0.63); rc_y = fy + round(fh * 0.52);
 
-        % Bound coordinates
         safe_fh = [max(1, min(width-fh_w, fh_x)), max(1, min(height-fh_h, fh_y)), max(4, fh_w), max(4, fh_h)];
         safe_lc = [max(1, min(width-ck_w, lc_x)), max(1, min(height-ck_h, lc_y)), max(4, ck_w), max(4, ck_h)];
         safe_rc = [max(1, min(width-ck_w, rc_x)), max(1, min(height-ck_h, rc_y)), max(4, ck_w), max(4, ck_h)];
@@ -83,7 +68,6 @@ function results = process_round1(video_path, ref_path, output_mat_path, conditi
         roi_bboxes(frame_idx, 2, :) = safe_lc;
         roi_bboxes(frame_idx, 3, :) = safe_rc;
 
-        % Crop and average
         crop_fh = frame(safe_fh(2):(safe_fh(2)+safe_fh(4)-1), safe_fh(1):(safe_fh(1)+safe_fh(3)-1), :);
         crop_lc = frame(safe_lc(2):(safe_lc(2)+safe_lc(4)-1), safe_lc(1):(safe_lc(1)+safe_lc(3)-1), :);
         crop_rc = frame(safe_rc(2):(safe_rc(2)+safe_rc(4)-1), safe_rc(1):(safe_rc(1)+safe_rc(3)-1), :);
@@ -92,13 +76,11 @@ function results = process_round1(video_path, ref_path, output_mat_path, conditi
         m_lc = squeeze(mean(mean(double(crop_lc), 1), 2));
         m_rc = squeeze(mean(mean(double(crop_rc), 1), 2));
 
-        % Fused anatomical weighting (50% forehead, 25% each cheek)
         rgb_traces(frame_idx, :) = (0.50 * m_fh + 0.25 * m_lc + 0.25 * m_rc)';
 
         frame_idx = frame_idx + 1;
     end
 
-    %% 3. Classical Plane-Orthogonal-to-Skin (POS) Projection
     win_len = max(8, round(fps * 1.6));
     N = size(rgb_traces, 1);
     H = zeros(N, 1);
@@ -109,7 +91,6 @@ function results = process_round1(video_path, ref_path, output_mat_path, conditi
         mean_c = mean(sub_c, 2) + 1e-6;
         Cn = sub_c ./ mean_c - 1.0;
 
-        % Wang et al. IEEE TBME 2017 [R, G, B] POS projection: S1 = G - B, S2 = -2R + G + B
         S1 = Cn(2, :) - Cn(3, :);
         S2 = -2.0 * Cn(1, :) + Cn(2, :) + Cn(3, :);
         alpha = std(S1) / (std(S2) + 1e-6);
@@ -124,14 +105,12 @@ function results = process_round1(video_path, ref_path, output_mat_path, conditi
     valid_idx = weights > 0;
     H(valid_idx) = H(valid_idx) ./ weights(valid_idx);
 
-    %% 4. Bandpass Filtering (0.7 - 3.0 Hz)
     nyq = fps / 2;
     high_cutoff = min(3.0, nyq - 0.2);
     low_cutoff = min(0.7, high_cutoff - 0.2);
     [b, a] = butter(4, [low_cutoff, high_cutoff] / nyq, 'bandpass');
     filtered_bvp = filtfilt(b, a, H);
 
-    %% 5. Spectral Peak Tracking for Heart Rate
     eval_win = min(N, round(fps * 8.0));
     step_win = max(1, round(fps * 0.5));
     estimated_hr = zeros(N, 1);
@@ -142,12 +121,10 @@ function results = process_round1(video_path, ref_path, output_mat_path, conditi
         segment = filtered_bvp(s:e);
         [pxx, f] = pwelch(segment, hamming(length(segment)), [], 2048, fps);
 
-        % Cardiac band [0.7, 3.0 Hz]
         cardiac_mask = (f >= 0.7) & (f <= 3.0);
         f_cardiac = f(cardiac_mask);
         pxx_cardiac = pxx(cardiac_mask);
 
-        % Harmonic comb weighting
         comb_scores = pxx_cardiac;
         for fi = 1:length(f_cardiac)
             f0 = f_cardiac(fi);
@@ -170,7 +147,6 @@ function results = process_round1(video_path, ref_path, output_mat_path, conditi
         estimated_hr(~valid_hr) = mean(estimated_hr(valid_hr));
     end
 
-    %% 6. Load Reference Signal and Compute Metrics
     if exist(ref_path, 'file')
         ref_table = readtable(ref_path);
         ref_raw = ref_table{:, 2};
@@ -183,7 +159,6 @@ function results = process_round1(video_path, ref_path, output_mat_path, conditi
         reference_signal = estimated_hr;
     end
 
-    % Statistical metrics
     mae_val = mean(abs(reference_signal - estimated_hr));
     rmse_val = sqrt(mean((reference_signal - estimated_hr).^2));
     r_mat = corrcoef(reference_signal, estimated_hr);
@@ -194,7 +169,6 @@ function results = process_round1(video_path, ref_path, output_mat_path, conditi
 
     fprintf('Results: MAE = %.2f bpm, RMSE = %.2f bpm, Pearson r = %.3f\n', mae_val, rmse_val, pearson_val);
 
-    %% 7. Assemble and Save Official .MAT Container
     facial_video = raw_frames;
     roi_data = roi_bboxes;
     processed_signal = estimated_hr;
@@ -204,7 +178,6 @@ function results = process_round1(video_path, ref_path, output_mat_path, conditi
     metrics.Pearson_r = pearson_val;
     metrics.BlandAltman_LoA = loa_val;
 
-    % Dynamically estimate scene illuminance from raw frame luminance
     mean_lum = mean(double(raw_frames(:)));
     est_lux = max(5.0, min(1500.0, round(mean_lum * 2.2)));
 

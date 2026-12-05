@@ -1,10 +1,4 @@
-"""
-Cramér-Rao Lower Bound (CRLB) Feasibility & Online Uncertainty Calibration Layer.
-Integrates Fisher Information lower bounds directly into the neural output layer so that
-predictive variance is mathematically lower-bounded by physical photon/SNR limits:
-    sigma_calibrated^2 = CRLB + softplus(nu_net)
-preventing overconfident silent failures under C1 (Low Light), C4 (Low Res), and C5 (<=10 fps).
-"""
+"""Cramér-Rao Lower Bound (CRLB) calculator and variance calibration layer."""
 
 import numpy as np
 import torch

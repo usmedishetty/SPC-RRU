@@ -1,16 +1,4 @@
-"""
-FaceVitals-SPC v2.1 Official Round 1 Processing Pipeline (Python Entrypoint).
-Integrates:
-  - Stage 1: Target-Locked Tracker (C3/C7), Chromaticity-Preserving LC-MSR (C1),
-    Active ITA Conditioning (C2), Skin-Tone-Invariant Dynamic ROI Attention (C7),
-    Bilateral Diffuse/Wrinkle Split (C6).
-  - Stage 2: 7-Zone Bandpassed RGB-POS [0.65, 3.2 Hz] Canonical 30 Hz Tensor +
-    OmniPhysNet v2.1 Ensemble Inference + POSAlgorithm Confidence-Gated Fallback.
-  - Stage 3: Online CRLB Variance Floor, ConfidenceGatedRouter, and Viterbi
-    Acceleration-Bounded Trajectory Smoothing (<= 8 BPM/s).
-  - Automated Submission Packager: .mat + Subject{ID}_{SkinTone}_{Condition}_{Parameter}.csv
-    + processed_output.csv + reference_signal.csv + target_video.mp4.
-"""
+"""Round 1 facial heart-rate inference and submission export pipeline."""
 
 import argparse
 import os
@@ -62,7 +50,7 @@ ZONE_ORDER = (
 
 
 def _load_omniphys_ensemble(device: torch.device) -> List[OmniPhysNet]:
-    """Load champion ensemble via shared OmniPhysNet.load_best_ensemble loader."""
+    """Load the OmniPhysNet ensemble checkpoints."""
     try:
         models, _, _ = OmniPhysNet.load_best_ensemble(ROOT / "models" / "checkpoints", device=device)
         return models
@@ -467,7 +455,7 @@ def run_round1_pipeline(
 
 
 def main():
-    parser = argparse.ArgumentParser(description="FaceVitals-SPC v2.1 Round 1 Execution Pipeline")
+    parser = argparse.ArgumentParser(description="Round 1 Facial Heart-Rate Processing Pipeline")
     parser.add_argument("--video", required=True, help="Path to input raw facial video")
     parser.add_argument("--reference", default=None, help="Path to reference synchronized signal CSV")
     parser.add_argument("--output_dir", default="./results/submission_package", help="Target output folder")

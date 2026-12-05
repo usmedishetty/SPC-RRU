@@ -1,16 +1,4 @@
-"""
-Quality-First Multi-Domain OmniPhysNet v2 Clinical + UBFC Training Engine
-for IEEE SPC 2027 (FaceVitals Round 1).
-
-Core Principles ("Quality > Quantity"):
-  1. Canonical 30.0 Hz Uniform Time Grid & 10.0s (300-frame) Windows (6 BPM FFT res).
-  2. Bandpassed [0.65, 3.2 Hz] ratio-preserving ROI RMS scaling + fixed Wang RGB POS.
-  3. Phase-safe supervision: real CMS50E PPG wave loss ONLY on UBFC (`has_real_wave=1`),
-     phase-invariant 71-bin Spectral-Harmonic KL + Freq Target + Huber HR on clinical data.
-  4. Patient-disjoint 80/20 splits across Sri Ramachandra Hospital, rppg_biases, and UBFC.
-  5. Convergence-based Early Stopping + Lower-LR Polishing Stage driven by unseen
-     patient-disjoint Composite Validation MAE (Clean + C1 + C5 + C7).
-"""
+"""Multi-domain clinical and lab training pipeline for OmniPhysNet."""
 
 import json
 import os
@@ -40,7 +28,7 @@ _SOS_CARDIAC = sps.butter(3, [0.65 / (CANONICAL_FS / 2.0), 3.2 / (CANONICAL_FS /
 
 
 def resample_1d_or_2d(arr: np.ndarray, src_fps: float, dst_fps: float = CANONICAL_FS) -> np.ndarray:
-    """Resample (T, ...) array cleanly from src_fps onto canonical dst_fps grid."""
+    """Resample `(T, ...)` array from `src_fps` onto `dst_fps`."""
     n = arr.shape[0]
     if n < 4 or abs(src_fps - dst_fps) <= 0.35:
         return arr.astype(np.float32)
@@ -434,7 +422,6 @@ class ClinicalNPZDataset(Dataset):
             c28 = entry["c28_full"][:, start : start + self.window_size].copy()
             wave_win = entry["wave_full"][start : start + self.window_size].copy()
 
-        # Re-normalize window waveform cleanly
         wave_win = (wave_win - np.mean(wave_win)) / (float(np.std(wave_win)) + 1e-6)
 
         if self.augment or self.eval_stress_mode is not None:
@@ -479,11 +466,8 @@ def collect_quality_real_recordings(
     include_mcd_extra: bool = False,
 ) -> Tuple[List[Path], List[Path]]:
     """
-    Collect verified real camera recordings (Sri Ramachandra Hospital, UBFC-rPPG,
-    rppg_biases India/Sierra Leone, and real MCD-rPPG hospital videos),
-    partitioned 80/20 strictly by base subject ID per cohort.
-    Note: seed=42 splits for organizer, ubfc, biases, and mcd_real are kept invariant;
-    optional mcd_real_extra files join tr_all strictly when subject ID is outside test_gids.
+    Collect clinical, UBFC-rPPG, rppg_biases, and MCD-rPPG recordings,
+    partitioned 80/20 by base subject ID per cohort without train/test leakage.
     """
     org_files = sorted(list((ROOT / "data" / "cached_features" / "organizer").glob("*.npz")))
     legacy_vids = sorted([p for p in (ROOT / "data" / "cached_features").glob("video*_*.npz")])
@@ -798,7 +782,7 @@ def _set_seed(seed: int) -> None:
 
 
 def _split_within_pool(pool_files: List[Path], fold_idx: int, n_folds: int = 5) -> Tuple[List[Path], List[Path]]:
-    """Domain-stratified, patient-disjoint fold split strictly inside the 80% training pool."""
+    """Domain-stratified, subject-disjoint fold split inside the training pool."""
     groups_by_dom: Dict[str, Dict[str, List[Path]]] = {}
     for p in pool_files:
         gid = get_subject_group_id(p)
@@ -857,7 +841,7 @@ def run_training_loop(
             else (f"{tag_ver.upper()} (141-bin + CHROM, In-Phase)" if is_v3 else "V2.1")
         )
     )
-    print(f"=== INITIALIZING RANK-1 OMNIPHYS {tag} ({n_ensemble_folds}-FOLD ENSEMBLE) ON {device} ===", flush=True)
+    print(f"Initializing OmniPhys {tag} ({n_ensemble_folds}-fold ensemble) on {device}", flush=True)
 
     ckpt_dir = ROOT / "models" / "checkpoints"
     ckpt_dir.mkdir(parents=True, exist_ok=True)

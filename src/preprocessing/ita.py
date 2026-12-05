@@ -1,11 +1,4 @@
-"""
-Active Individual Typology Angle (ITA) & Dermatological Conditioning Module.
-Quantifies epidermal pigmentation in CIE 1976 L*a*b* color space (Constraint C2)
-and emits:
-  1. Continuous 10-D conditioning vector e_ITA for FiLM network modulation & Fairness Loss.
-  2. Spatial ITA heterogeneity (sigma_ITA) and per-micro-patch homogeneity weights
-     to handle vitiligo and localized dermatological pigment variations.
-"""
+"""CIE L*a*b* Individual Typology Angle (ITA) and pigment homogeneity features."""
 
 import cv2
 import numpy as np
@@ -13,10 +6,7 @@ from typing import Tuple, Dict, Any, List
 
 
 class ITASkinClassifier:
-    """
-    Computes Individual Typology Angle (ITA), Fitzpatrick stratum mapping (TypeI-TypeVI),
-    vitiligo heterogeneity index, and neural conditioning vector e_ITA.
-    """
+    """Computes ITA angle, Fitzpatrick stratum mapping, and e_ITA conditioning."""
 
     STRATUM_MAP = [
         (55.0, "ITA-1", "TypeI", 0),

@@ -1,11 +1,4 @@
-"""
-Streams real hospital multi-camera videos from HuggingFace (kyegorov/mcd_rppg)
-paired with exact meta wall-clock frame timestamps and 100 Hz pulse-oximeter
-synchronized PPG arrays (data/mcd_rppg/ppg_sync_npy & db.csv).
-
-Extracts 7-zone YuNet anatomical RGB traces into data/cached_features/mcd_real/*.npz
-and immediately removes each downloaded temporary .avi so disk usage remains minimal.
-"""
+"""Streams MCD-rPPG hospital videos and caches 7-zone RGB traces synced with finger PPG."""
 
 import argparse
 import os

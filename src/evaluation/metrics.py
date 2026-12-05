@@ -1,11 +1,4 @@
-"""
-Clinical Evaluation Metrics, Fairness Stratification & Edge Latency Matrix Engine.
-Implements IEEE SPC 2027 evaluation reporting:
-  - Overall MAE, RMSE, Pearson r, Bland-Altman Bias & 95% LoA, Cluster Bootstrap CI
-  - Fitzpatrick I-VI Stratified MAE & Fairness Gap Delta_Fitz (Constraint C2)
-  - Constraint-Stratified MAE & Degradation Ratios across C1-C7
-  - CRLB 95% CI Empirical Coverage & Edge Latency (p50 / p95 / p99 ms)
-"""
+"""Clinical accuracy, demographic fairness, and edge-latency metrics."""
 
 import numpy as np
 from typing import Dict, List, Any, Optional

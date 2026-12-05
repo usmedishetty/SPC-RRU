@@ -1,10 +1,4 @@
-"""
-Harmonic Comb Maximum-Likelihood Frequency Estimator & Confidence-Gated Router.
-Preserves the deterministic Round 1 classical baseline (with non-uniform Lomb-Scargle support
-for C5 <= 10 fps jittered streams) and provides the runtime Confidence-Gated Router that
-switches seamlessly between Deep Student, Inverse-Variance Blend, Classical Fallback, and
-explicit Abstention (zero silent failures).
-"""
+"""Harmonic-comb frequency estimator, Lomb-Scargle fallback, and confidence-gated router."""
 
 import numpy as np
 from scipy.signal import welch, lombscargle
@@ -171,17 +165,7 @@ class HarmonicCombEstimator:
 
 
 class ConfidenceGatedRouter:
-    """
-    Runtime Confidence-Gated Router arbitrating between the Deep Streaming Student and the
-    Deterministic Classical Harmonic Estimator based on CRLB-floored variance, spectral SNR,
-    and target-tracker confidence. Guarantees zero silent failures via explicit ABSTAIN mode.
-
-    Router Modes:
-      0 = DEEP      (SQI >= tau_high & track_conf >= min_track_conf)
-      1 = BLEND     (tau_low <= SQI < tau_high -> inverse-variance precision fusion)
-      2 = FALLBACK  (SQI < tau_low with valid skin ROI -> classical harmonic estimator)
-      3 = ABSTAIN   (track_conf == 0 or zero visible skin -> NaN + structured fault code)
-    """
+    """Arbitrates between neural, blended, classical fallback, and abstain outputs using SQI."""
 
     MODE_DEEP = 0
     MODE_BLEND = 1
@@ -213,15 +197,10 @@ class ConfidenceGatedRouter:
         track_confidence: float,
         valid_roi_fraction: float,
     ) -> float:
-        """
-        Computes bounded Signal Quality Index SQI in [0, 1] from physical signal indicators.
-        """
-        # 1. CRLB tightness (higher when deep uncertainty is close to physical bound)
+        """Compute bounded Signal Quality Index SQI in [0, 1]."""
         ratio = crlb_std_hr / max(1e-3, deep_std_hr)
         q_crlb = float(np.clip(ratio, 0.0, 1.0))
-        # 2. Spectral SNR quality
         q_snr = float(np.clip((classical_snr_db + 6.0) / 14.0, 0.0, 1.0))
-        # 3. Tracker & ROI visibility factor
         q_geo = float(np.clip(track_confidence * np.sqrt(max(0.0, valid_roi_fraction)), 0.0, 1.0))
         return float(np.clip(0.40 * q_crlb + 0.35 * q_snr + 0.25 * q_geo, 0.0, 1.0))
 

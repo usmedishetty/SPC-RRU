@@ -1,9 +1,4 @@
-"""
-Organizer Clinical Dataset Streaming & Feature Ingestion Engine.
-Downloads/streams 194 patient videos from Sri Ramachandra Hospital (provided by SP Cup organizers),
-extracts 8-Zone Anatomical Vascular ROIs, calculates ITA dermatological conditioning,
-and saves lightweight cached features (.npz) with zero disk bloat.
-"""
+"""Streams clinical patient videos and extracts 7-zone ROI RGB traces and ITA labels."""
 
 import os
 import sys
@@ -16,7 +11,6 @@ import pandas as pd
 import numpy as np
 import cv2
 
-# Add project root to sys.path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.preprocessing.face_tracker import FacialROITracker
@@ -79,7 +73,6 @@ def process_video_and_extract(
     locked_count = 0
     total_frames = 0
 
-    # Limit to at most 900 frames (~30 seconds) per patient for consistent batching
     max_frames = min(900, n_frames if n_frames > 0 else 900)
 
     while total_frames < max_frames:
@@ -87,7 +80,6 @@ def process_video_and_extract(
         if not ret:
             break
 
-        # Downsample to 640x480 for 65+ fps processing speed while preserving ROI geometry
         small_bgr = cv2.resize(frame_bgr, (640, 480))
         frame_rgb = cv2.cvtColor(small_bgr, cv2.COLOR_BGR2RGB)
 
@@ -95,7 +87,6 @@ def process_video_and_extract(
         if res.get('locked', False):
             locked_count += 1
 
-        # Extract zone means
         mean_rgb = res.get('mean_rgb', {})
         for z in zone_names:
             if z in mean_rgb:
@@ -103,7 +94,6 @@ def process_video_and_extract(
             else:
                 signals[z].append(np.array([0.0, 0.0, 0.0]))
 
-        # Periodically compute ITA on forehead crop
         if total_frames % 15 == 0 and 'forehead' in res.get('rois', {}):
             fh_crop = res['rois']['forehead']
             if fh_crop.size > 0:
@@ -117,13 +107,11 @@ def process_video_and_extract(
     if total_frames < 30:
         return False
 
-    # Convert signals to numpy arrays
     arrays = {f"zone_{z}": np.array(signals[z], dtype=np.float32) for z in zone_names}
     mean_forehead = np.array(signals['forehead'], dtype=np.float32)
     median_ita = float(np.median(itas)) if itas else 25.0
     ita_tag, fitz_type, fitz_idx = ITASkinClassifier.ita_to_stratum(median_ita)
 
-    # Clean metadata values
     def safe_float(val, default=0.0):
         try:
             return float(val) if pd.notnull(val) else default

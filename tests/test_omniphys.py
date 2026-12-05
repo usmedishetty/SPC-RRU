@@ -1,6 +1,4 @@
-"""
-Unit tests for OmniPhysNet v2 architecture, transfer learning, and phase-safe loss matrix.
-"""
+"""Unit tests for OmniPhysNet forward passes, checkpoints, and losses."""
 
 import os
 import sys
@@ -96,21 +94,6 @@ def test_omniphys_v3_chrom_highres():
     finally:
         if os.path.exists(ckpt_file):
             os.unlink(ckpt_file)
-
-
-def test_omniphys_transfer_competitor_weights():
-    ckpt_path = os.path.join(
-        os.path.dirname(__file__),
-        "..",
-        "competitors",
-        "Mukund1243_facevitals",
-        "data",
-        "stage4_best_composite.pt",
-    )
-    if os.path.exists(ckpt_path):
-        model = OmniPhysNet(in_channels=28, cond_dim=8)
-        transferred = model.load_competitor_weights(ckpt_path)
-        assert transferred >= 2
 
 
 def test_omniphys_v4_clean_bp_roundtrip(tmp_path):

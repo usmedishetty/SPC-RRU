@@ -1,11 +1,4 @@
-"""
-Generates authentic direct OpenCV model-output frames and publication-grade
-scientific evaluation figures for README.md and the IEEE Round 1 Technical Report.
-
-All facial frames show direct pipeline overlays (OpenCV HUD + ROI detections)
-saved straight from video frames without artificial UI card wrappers, and strictly
-exclude UBFC-rPPG privacy-restricted subjects 21 and 27.
-"""
+"""Generates OpenCV ROI captures and evaluation figures for docs and reports."""
 
 import json
 import os
@@ -289,19 +282,17 @@ def build_direct_roi_frames(models: List[OmniPhysNet], device: torch.device, ver
 
 
 def build_direct_stress_frames() -> None:
-    """Save authentic step-by-step OpenCV frames for C1 low light, LC-MSR, and C7 mask gating."""
+    """Render C1 low-light, LC-MSR, and C7 mask-gating frames."""
     frames, _, _ = _load_subject_frames("subject30", max_frames=80)
     f0 = frames[30]
     tracker = FacialROITracker(detect_interval=1)
     r_base = tracker.track_and_extract(f0)
 
-    # C1 low light + LC-MSR
     f_low = PhysicalDegradationSimulator.simulate_low_light(f0, target_lux=20.0, auto_exposure=False)
     retinex = RetinexDecomposer(scales=[15, 80, 250], lux_threshold=50.0)
     f_ret = retinex.adapt_illumination(f_low, lux_est=20.0)["norm_rgb"]
     r_ret = tracker.track_and_extract(f_ret)
 
-    # C7 surgical mask + dynamic zero-leakage gate
     fx, fy, fw, fh = [int(v) for v in r_base["face_box"]]
     f_mask = PhysicalDegradationSimulator.simulate_lower_face_mask(f0, (fx, fy, fw, fh), coverage_fraction=0.50)
     r_mask = tracker.track_and_extract(f_mask)
@@ -333,7 +324,6 @@ def build_direct_stress_frames() -> None:
         ),
     )
 
-    # Extract authentic EVM vs Baseline split frame if generated
     evm_mp4 = ROOT / "results" / "submission_package" / "evm_pulse_amplified_demo.mp4"
     tgt_mp4 = ROOT / "results" / "submission_package" / "target_video.mp4"
     if evm_mp4.exists() and tgt_mp4.exists():
@@ -352,9 +342,9 @@ def build_direct_stress_frames() -> None:
             p1 = _render_opencv_hud_frame(r1, None, hud_top="RAW TARGET FRAME", hud_bottom="SUBJ13 t=1.5s", out_size=384)
             p2 = _render_opencv_hud_frame(r2, None, hud_top="EVM 25x (0.75-2.5 Hz)", hud_bottom="ARTERIAL PULSE CHROMA", out_size=384)
             cv2.imwrite(str(ASSETS_DIR / "evm_subject13_split.png"), np.hstack([p1, p2]))
-            print("Saved authentic EVM comparison frame: docs/assets/evm_subject13_split.png")
+            print("Saved EVM comparison frame: docs/assets/evm_subject13_split.png")
 
-    print("Saved C1/C7 direct OpenCV frames cleanly.")
+    print("Saved C1/C7 OpenCV frames.")
 
 
 def build_benchmark_and_ba_figures(models: List[OmniPhysNet], device: torch.device, ver_tag: str = "v4.1") -> None:
@@ -522,7 +512,7 @@ def main():
     build_direct_roi_frames(models, device, ver_tag=ver_tag)
     build_direct_stress_frames()
     build_benchmark_and_ba_figures(models, device, ver_tag=ver_tag)
-    print("All direct OpenCV frames and scientific figures generated cleanly.")
+    print("Generated all OpenCV frames and evaluation figures.")
 
 
 if __name__ == "__main__":

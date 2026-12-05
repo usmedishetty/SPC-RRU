@@ -1,8 +1,5 @@
 """
-Dynamic Lux-Conditioned Chromaticity-Preserving Multi-Scale Retinex (LC-MSR).
-Elevates static per-channel MSR to an adaptive low-light front-end (Constraint C1 <= 50 lux)
-that enhances luminance dynamic range while strictly preserving inter-channel R:G:B
-pulsatile absorption ratios required for Round 2 Kubelka-Munk SpO2 estimation.
+Lux-conditioned chromaticity-preserving Multi-Scale Retinex (LC-MSR).
 """
 
 import cv2
@@ -11,12 +8,7 @@ from typing import List, Optional, Tuple, Dict, Any
 
 
 class RetinexDecomposer:
-    """
-    Lux-Conditioned Chromaticity-Preserving Multi-Scale Retinex (LC-MSR).
-    Applies Multi-Scale Retinex exclusively to linearized luminance Y and multiplies
-    R, G, B by the identical scalar spatial gain G(x, y) = Y_msr / (Y + eps),
-    guaranteeing zero chromatic ratio distortion for rPPG and SpO2.
-    """
+    """Applies luminance-only MSR scaled by scene illuminance to preserve R:G:B ratios."""
 
     def __init__(
         self,
@@ -111,20 +103,18 @@ class RetinexDecomposer:
                 "lux_confidence": lux_confidence,
             }
 
-        # Extract physical luminance Y
+        # Apply Retinex only to luminance and scale RGB uniformly so R:G:B ratios stay intact
         lum_y = (
             0.2126 * rgb_lin[:, :, 0]
             + 0.7152 * rgb_lin[:, :, 1]
             + 0.0722 * rgb_lin[:, :, 2]
         )
 
-        # Compute Multi-Scale Retinex on luminance plane only
         weight = 1.0 / len(self.scales)
         msr_y = np.zeros_like(lum_y, dtype=np.float32)
         for s in self.scales:
             msr_y += weight * self.single_scale_retinex(lum_y, float(s))
 
-        # Robust percentile stretch to positive target luminance [0.02, 0.95]
         p_low = float(np.percentile(msr_y, 2))
         p_high = float(np.percentile(msr_y, 98))
         if p_high - p_low > 1e-5:
@@ -133,21 +123,17 @@ class RetinexDecomposer:
         else:
             y_target = lum_y.copy()
 
-        # Blend original luminance with MSR luminance according to lux condition beta
         y_adapted = (1.0 - beta) * lum_y + beta * y_target
 
-        # Shared scalar gain map preserves exact R:G:B ratios (crucial for SpO2 Kubelka-Munk)
         gain_map = np.clip(y_adapted / (lum_y + 1e-4), 0.25, 6.0).astype(np.float32)
         adapted_lin = np.clip(rgb_lin * gain_map[:, :, None], 0.0, 1.0)
 
-        # Convert back to sRGB uint8 for visualization / tracker compatibility
         norm_srgb = np.clip(
             np.round(255.0 * np.power(adapted_lin, 1.0 / self.gamma)),
             0.0,
             255.0,
         ).astype(np.uint8)
 
-        # Illumination confidence reflects photon availability (drops smoothly below 50 lux)
         lux_confidence = float(np.clip(scene_lux / (self.lux_threshold + 1e-6), 0.05, 1.0))
 
         return {

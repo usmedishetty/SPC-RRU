@@ -1,11 +1,4 @@
-"""
-Dynamic Spatial Attention Mask & Occlusion Engine (Constraint C7 >= 40% Lower-Face Mask).
-Eliminates all hardcoded YCrCb/RGB skin-color hyper-rectangles (Zero-Hardcoding Contract / C2).
-Detects occlusion by measuring subject-relative CIE L*a*b* chromatic divergence (Delta-E)
-and texture/hue discontinuity between upper-face reference skin (forehead/glabella) and
-candidate lower-face ROIs, explicitly hard-zeroing occluded patches and reweighting attention
-onto forehead and periocular vascular beds.
-"""
+"""Subject-relative CIE Lab lower-face occlusion gating and zone reweighting."""
 
 import cv2
 import numpy as np
@@ -13,11 +6,7 @@ from typing import Dict, Tuple, Any, Optional
 
 
 class MaskOcclusionDetector:
-    """
-    Skin-tone-invariant occlusion detector using subject-relative CIE Lab chromatic
-    distance (Delta-E) instead of hardcoded RGB/YCrCb skin-color boxes.
-    Supports both 6-zone anatomical dictionaries and legacy 3-zone (forehead, cheeks) calls.
-    """
+    """Detects facial occlusion relative to upper-face skin reference in CIE Lab."""
 
     @staticmethod
     def _lab_distribution(crop_rgb: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
@@ -103,7 +92,6 @@ class MaskOcclusionDetector:
             else:
                 visibility[name] = cls._chromatic_visibility(ref_med, ref_mad, crop)
 
-        # Evaluate lower-face occlusion fraction (C7 trigger >= 0.40)
         lower_keys = [k for k in rois if "cheek" in k or "mouth" in k or "chin" in k]
         if len(lower_keys) > 0:
             lower_occ = float(np.mean([1.0 - visibility[k] for k in lower_keys]))
@@ -113,7 +101,6 @@ class MaskOcclusionDetector:
         is_masked = lower_occ >= 0.40
         mask_confidence = float(np.clip(lower_occ, 0.0, 1.0))
 
-        # Hard-zero mask: if C7 triggered, explicitly zero all lower-face patches
         hard_mask: Dict[str, bool] = {}
         for name in rois:
             if is_masked and name in lower_keys:
@@ -121,18 +108,16 @@ class MaskOcclusionDetector:
             else:
                 hard_mask[name] = visibility[name] >= visibility_threshold
 
-        # Ensure at least reference upper-face zone remains active if valid pixels exist
+        # Keep at least the upper-face reference zone active so signal extraction never empties
         if not any(hard_mask.values()):
             hard_mask[ref_key] = True
 
-        # Dynamic masked softmax reweighting combining visibility & optional ROI quality scores
         logits = {}
         for name in rois:
             if not hard_mask[name]:
                 logits[name] = -np.inf
                 continue
             q = float(quality_scores.get(name, 1.0)) if quality_scores else 1.0
-            # Slight anatomical prior favoring supraorbital/forehead & periocular capillary beds
             anat_prior = 0.35 if ("forehead" in name or "glabella" in name) else (
                 0.20 if "periocular" in name else 0.0
             )

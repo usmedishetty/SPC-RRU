@@ -1,16 +1,5 @@
 """
-FaceVitals-SPC v2.0 Hybrid Spatio-Temporal Architecture, Streaming Edge Student & Multi-Task Losses.
-Upgrades the isolated TCN into:
-  1. ContinuousTimeDiagonalSSM: Strictly causal, Delta-t parameterized State-Space Model (C5)
-     with exact O(1) streaming recurrence and 1-to-1 MATLAB/Simulink Embedded Coder parity.
-  2. HybridLocalGlobalTeacher: Dual-Stream Encoder (Depthwise 3D CNN Local + Continuous-Time
-     Causal SSM Global + Quality-Gated Cross-Attention + C6 Contrastive Texture Disentanglement).
-  3. TraceSpaceStudent: Distilled Edge Streaming Student (Causal Multi-Scale Dilated Depthwise
-     TCN + 2-Layer Diagonal Linear Delta-t SSM + ITA-FiLM + Progressive Multi-Task Heads for
-     BVP, HR, HR-Conditioned SpO2, MAP/PP BP, and CRLB-Floored Uncertainty).
-  4. FaceVitalsMultiTaskLoss: Complete multi-task loss suite (L_wave, L_HR, L_SpO2 + Kubelka-Munk,
-     L_BP + Windkessel, L_fair Fitzpatrick dispersion + minimax, L_uncertainty CRLB beta-NLL,
-     L_disentangle C6 contrastive/HSIC, L_distill teacher-to-student KD).
+Hybrid spatio-temporal teacher, causal streaming student, and multi-task losses.
 """
 
 import numpy as np
@@ -92,13 +81,7 @@ CausalConv1dBlock = CausalDepthwiseConv1dBlock
 
 
 class ContinuousTimeDiagonalSSM(nn.Module):
-    """
-    Continuous-Time Causal Diagonal State-Space Model (Delta-t Parameterized ZOH).
-    Addresses Constraint C5 (<= 10 fps & non-uniform frame intervals) and guarantees
-    1-to-1 MATLAB System Object / Simulink Unit-Delay streaming equivalence:
-        h_k = exp(dt_k * a) * h_{k-1} + b_bar_k * u_k
-        y_k = C h_k + D u_k
-    """
+    """Delta-t ZOH diagonal state-space layer with O(1) causal step and O(log T) parallel scan."""
 
     def __init__(self, d_model: int = 48, d_state: int = 16):
         super().__init__()
@@ -119,23 +102,15 @@ class ContinuousTimeDiagonalSSM(nn.Module):
         h_prev: torch.Tensor,
         dt_t: torch.Tensor,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
-        """
-        O(1) single-frame causal recurrence step for Raspberry Pi 5 / Simulink streaming.
-        Args:
-            u_t: [B, D] current input feature
-            h_prev: [B, D, N] previous hidden state
-            dt_t: [B] or [B, 1] physical inter-frame time delta in seconds
-        """
-        a_neg = -torch.exp(self.log_neg_a)  # [D, N] < 0
-        dt_scalar = dt_t.view(-1, 1, 1)  # [B, 1, 1]
-        # Input-modulated positive time scale (selective ZOH)
-        scale = F.softplus(self.dt_proj(u_t)).unsqueeze(-1)  # [B, D, 1]
-        delta_eff = torch.clamp(dt_scalar * scale, 1e-4, 0.5)  # [B, D, 1]
+        """Single-frame causal recurrence step for streaming inference."""
+        a_neg = -torch.exp(self.log_neg_a)
+        dt_scalar = dt_t.view(-1, 1, 1)
+        scale = F.softplus(self.dt_proj(u_t)).unsqueeze(-1)
+        delta_eff = torch.clamp(dt_scalar * scale, 1e-4, 0.5)
 
-        a_bar = torch.exp(delta_eff * a_neg.unsqueeze(0))  # [B, D, N]
-        # ZOH exact discretization: (exp(dt*A) - 1) / A
-        b_scale = (a_bar - 1.0) / (a_neg.unsqueeze(0) - 1e-6)  # [B, D, N]
-        b_in = self.B_proj(u_t).unsqueeze(1)  # [B, 1, N]
+        a_bar = torch.exp(delta_eff * a_neg.unsqueeze(0))
+        b_scale = (a_bar - 1.0) / (a_neg.unsqueeze(0) - 1e-6)
+        b_in = self.B_proj(u_t).unsqueeze(1)
         h_next = a_bar * h_prev + b_scale * (u_t.unsqueeze(-1) * b_in)
 
         y_t = (h_next * self.C_weight.unsqueeze(0)).sum(dim=-1) + self.D_skip.unsqueeze(0) * u_t
@@ -147,16 +122,7 @@ class ContinuousTimeDiagonalSSM(nn.Module):
         delta_t: Optional[torch.Tensor] = None,
         h_init: Optional[torch.Tensor] = None,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
-        """
-        Vectorized O(log T) Parallel Associative Scan sequence forward pass.
-        Mathematically equivalent to stepping self.step() T times while eliminating
-        T Python autograd kernel launches.
-        Args:
-            x: [B, D, T]
-            delta_t: optional [B, T] physical frame intervals in seconds (defaults to 1/30 s)
-        Returns:
-            y: [B, D, T], h_final: [B, D, N]
-        """
+        """Vectorized O(log T) parallel scan equivalent to stepping `step()` T times."""
         B, D, T = x.shape
         device = x.device
         if delta_t is None:
@@ -246,13 +212,7 @@ class Depthwise3DLocalStream(nn.Module):
 
 
 class HybridLocalGlobalTeacher(nn.Module):
-    """
-    Offline Dual-Stream Hybrid Teacher:
-      - Stream 1: Depthwise 3D CNN + FPN (short-range pulse morphology)
-      - Stream 2: Continuous-Time Delta-t Causal SSM (long-range rhythm consistency)
-      - Quality-Gated Cross-Attention Fusion
-      - C6 Contrastive Texture-Feature Disentanglement Split (z_hemo ⊥ z_tex)
-    """
+    """Dual-stream 3D-CNN and SSM teacher with quality-gated fusion."""
 
     def __init__(
         self,
@@ -351,19 +311,7 @@ class HybridLocalGlobalTeacher(nn.Module):
 
 
 class TraceSpaceStudent(nn.Module):
-    """
-    Distilled Edge Streaming Student (Raspberry Pi 5 <= 20 ms & MATLAB/Simulink Parity).
-    Architecture:
-      1. 4-Block Causal Multi-Scale Dilated Depthwise TCN (short-range pulse morphology)
-      2. 2-Layer Continuous-Time Diagonal Linear Delta-t SSM (long-range rhythm, C5)
-      3. C6 Disentanglement Split (z_hemo ⊥ z_tex)
-      4. Progressive Multi-Task Heads:
-           - Aux BVP Waveform Decoder -> p_hat(t)
-           - Round 1 HR Head (spectral peak + encoder fusion) -> HR_hat, h_HR
-           - Round 2 SpO2 Head (conditioned on h_HR, p_hat morphology, R_AC/DC, metadata)
-           - Round 3 BP Head (MAP + strictly positive PP -> SBP > MAP > DBP)
-      5. Online CRLB Variance Floor (crlb.py) guaranteeing calibrated uncertainty.
-    """
+    """Streaming edge student with causal TCN, diagonal SSM, multi-task heads, and CRLB variance floor."""
 
     def __init__(
         self,
@@ -386,7 +334,6 @@ class TraceSpaceStudent(nn.Module):
 
         self.input_conv = nn.Conv1d(in_channels, 48, kernel_size=1)
 
-        # Local Stream: 4-Block Causal Multi-Scale Dilated Depthwise TCN (d=1, 2, 4, 8)
         self.blocks = nn.ModuleList([
             CausalDepthwiseConv1dBlock(48, 48, kernel_size=3, dilation=1, cond_dim=32),
             CausalDepthwiseConv1dBlock(48, 48, kernel_size=3, dilation=2, cond_dim=32),
@@ -394,34 +341,29 @@ class TraceSpaceStudent(nn.Module):
             CausalDepthwiseConv1dBlock(64, latent_dim, kernel_size=3, dilation=8, cond_dim=32),
         ])
 
-        # Global Stream: 2-Layer Continuous-Time Diagonal Linear Delta-t SSM (C5 + MATLAB parity)
         self.ssm_layer1 = ContinuousTimeDiagonalSSM(d_model=latent_dim, d_state=ssm_state_dim)
         self.ssm_layer2 = ContinuousTimeDiagonalSSM(d_model=latent_dim, d_state=ssm_state_dim)
 
-        # Disentanglement projection (C6)
         self.hemo_proj = nn.Conv1d(latent_dim, latent_dim, kernel_size=1)
         self.tex_proj = nn.Conv1d(latent_dim, 16, kernel_size=1)
 
-        # Auxiliary BVP Waveform Decoder
         self.waveform_head = nn.Sequential(
             nn.Conv1d(latent_dim, 32, kernel_size=1),
             nn.GELU(),
             nn.Conv1d(32, 1, kernel_size=1),
         )
 
-        # Round 1: HR Head + intermediate cardiac context h_HR
         fused_r1 = latent_dim + 32
         self.hr_context = nn.Sequential(nn.Linear(fused_r1, 32), nn.GELU())
         self.hr_head = nn.Linear(32, 2)  # [hr_logit, nu_net_hr]
 
-        # Round 2: SpO2 Head explicitly conditioned on h_HR + BVP morphology + temporal AC/DC ratios
         self.spo2_head = nn.Sequential(
             nn.Linear(fused_r1 + 32 + 4, 32),
             nn.GELU(),
             nn.Linear(32, 2),  # [spo2_logit, nu_net_spo2]
         )
 
-        # Round 3: BP Head (MAP + strictly positive Pulse Pressure -> guarantees SBP > MAP > DBP)
+        # Predict MAP + positive pulse pressure so SBP > MAP > DBP holds by construction
         self.bp_head = nn.Sequential(
             nn.Linear(fused_r1 + 32 + 4, 32),
             nn.GELU(),
@@ -478,47 +420,38 @@ class TraceSpaceStudent(nn.Module):
         B, C, T = patch_traces.shape
         device = patch_traces.device
 
-        m_embed = self.meta_embed(metadata)  # [B, 32]
+        m_embed = self.meta_embed(metadata)
         x = self.input_conv(patch_traces)
 
-        # Local causal TCN morphology stream with ITA-FiLM conditioning
         for block in self.blocks:
             x = block(x, m_embed)
 
-        # Global continuous-time Delta-t diagonal SSM stream
         h1_init, h2_init = ssm_states if ssm_states is not None else (None, None)
         g1, h1_next = self.ssm_layer1(x, delta_t=delta_t, h_init=h1_init)
         g2, h2_next = self.ssm_layer2(g1 + x, delta_t=delta_t, h_init=h2_init)
         feat = g2 + x
 
-        # Disentangle hemodynamic vs static wrinkle texture subspaces (C6)
-        z_hemo_seq = self.hemo_proj(feat)  # [B, latent_dim, T]
-        z_tex_seq = self.tex_proj(feat)    # [B, 16, T]
+        z_hemo_seq = self.hemo_proj(feat)
+        z_tex_seq = self.tex_proj(feat)
+        waveform = self.waveform_head(z_hemo_seq).squeeze(1)
 
-        # Aux Head: continuous BVP waveform reconstruction
-        waveform = self.waveform_head(z_hemo_seq).squeeze(1)  # [B, T]
+        z_pooled = z_hemo_seq.mean(dim=-1)
+        z_tex = z_tex_seq.mean(dim=-1)
+        fused = torch.cat([z_pooled, m_embed], dim=-1)
 
-        z_pooled = z_hemo_seq.mean(dim=-1)  # [B, latent_dim]
-        z_tex = z_tex_seq.mean(dim=-1)      # [B, 16]
-        fused = torch.cat([z_pooled, m_embed], dim=-1)  # [B, latent_dim + 32]
-
-        # Round 1: Heart Rate Head
-        h_hr = self.hr_context(fused)  # [B, 32]
+        h_hr = self.hr_context(fused)
         hr_out = self.hr_head(h_hr)
         hr_pred = torch.sigmoid(hr_out[:, 0]) * 138.0 + 42.0  # [42, 180] bpm
 
-        # Physical temporal AC/DC & BVP morphology cues
-        phys_cues = self._extract_temporal_ror_and_morph(patch_traces, waveform)  # [B, 4]
+        phys_cues = self._extract_temporal_ror_and_morph(patch_traces, waveform)
         conditioned_in = torch.cat([fused, h_hr, phys_cues], dim=-1)
 
-        # Round 2: HR-Conditioned SpO2 Head
         spo2_out = self.spo2_head(conditioned_in)
         spo2_pred = torch.sigmoid(spo2_out[:, 0]) * 30.0 + 70.0  # [70%, 100%]
 
-        # Round 3: Hemodynamic BP Head (MAP + positive PP -> SBP > MAP > DBP guaranteed)
         bp_out = self.bp_head(conditioned_in)
         map_pred = torch.sigmoid(bp_out[:, 0]) * 75.0 + 60.0   # [60, 135] mmHg
-        pp_pred = F.softplus(bp_out[:, 2]) + 18.0               # >= 18 mmHg
+        pp_pred = F.softplus(bp_out[:, 2]) + 18.0
         sbp_pred = torch.clamp(map_pred + (2.0 / 3.0) * pp_pred, 80.0, 210.0)
         dbp_pred = torch.clamp(map_pred - (1.0 / 3.0) * pp_pred, 40.0, 130.0)
 
@@ -670,14 +603,12 @@ class FaceVitalsMultiTaskLoss(nn.Module):
         device = outputs["waveform"].device
         zero = torch.tensor(0.0, device=device)
 
-        # 1. Waveform Reconstruction Loss
         l_wave = (
             self.waveform_loss(outputs["waveform"], targets["bvp"])
             if "bvp" in targets
             else zero
         )
 
-        # 2. Spectral-SNR-Weighted HR Loss
         l_hr = zero
         l_unc = zero
         l_fair = zero
@@ -694,7 +625,6 @@ class FaceVitalsMultiTaskLoss(nn.Module):
                     targets["fitzpatrick_stratum"],
                 )
 
-        # 3. Kubelka-Munk Constrained SpO2 Loss
         l_spo2 = zero
         if m2 and "spo2" in targets:
             l_spo2_huber = F.huber_loss(outputs["spo2"]["pred"], targets["spo2"], delta=1.0)
@@ -708,7 +638,6 @@ class FaceVitalsMultiTaskLoss(nn.Module):
                     targets["fitzpatrick_stratum"],
                 )
 
-        # 4. Windkessel Constrained BP Loss
         l_bp = zero
         if m3 and "sbp" in targets and "dbp" in targets:
             l_bp_huber = F.huber_loss(outputs["sbp"]["pred"], targets["sbp"], delta=4.0) + F.huber_loss(
@@ -721,14 +650,12 @@ class FaceVitalsMultiTaskLoss(nn.Module):
                 + self.beta_gaussian_nll(outputs["dbp"]["pred"], targets["dbp"], outputs["dbp"]["var"], self.beta_nll)
             )
 
-        # 5. Texture-Feature Disentanglement Loss (C6)
         l_dis = (
             self.disentanglement_loss(outputs["z_hemo"], outputs["z_tex"])
             if ("z_hemo" in outputs and "z_tex" in outputs)
             else zero
         )
 
-        # 6. Teacher-to-Student Knowledge Distillation Loss
         l_kd = zero
         if teacher_outputs is not None:
             l_kd_feat = (1.0 - F.cosine_similarity(outputs["z_hemo"], teacher_outputs["z_hemo"].detach(), dim=-1)).mean()

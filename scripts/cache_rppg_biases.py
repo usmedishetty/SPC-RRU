@@ -1,8 +1,4 @@
-"""
-Extracts all 88 real hospital subjects (India 44 + Sierra Leone 44) from
-data/rppg_biases/ into data/cached_features/rppg_biases/*.npz using exact
-skin-masked ROI extraction, CIE L*a*b* ITA measurement, and Masimo ground-truth HR.
-"""
+"""Extracts 88 hospital subjects from data/rppg_biases/ into cached NPZ feature files."""
 
 import os
 import sys
@@ -175,7 +171,7 @@ def main():
                 done += 1
                 if done % 15 == 0 or done == len(jobs):
                     print(f"  [{done}] {msg}", flush=True)
-    print(f"Completed rppg_biases extraction: {len(list(out_dir.glob('*.npz')))} files cached cleanly.")
+    print(f"Completed rppg_biases extraction: {len(list(out_dir.glob('*.npz')))} files cached.")
 
 
 if __name__ == "__main__":

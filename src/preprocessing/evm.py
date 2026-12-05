@@ -1,8 +1,4 @@
-"""
-Eulerian Video Magnification (EVM) for Physiological Motion & Pulse Amplification.
-Based on Wu et al., "Eulerian Video Magnification for Revealing Subtle Changes in the World", ACM TOG / SIGGRAPH 2012.
-Used to magnify subtle skin color oscillations (pulse wave) in demo video exports.
-"""
+"""Eulerian Video Magnification (Wu et al., SIGGRAPH 2012) for pulse demo videos."""
 
 import cv2
 import numpy as np
@@ -10,11 +6,7 @@ from scipy.signal import butter, sosfilt
 
 
 class EulerianVideoMagnifier:
-    """
-    Eulerian Video Magnification engine for cardiac pulse visibility enhancement.
-    Decomposes frames into a spatial Gaussian pyramid, applies a temporal bandpass filter,
-    amplifies the bandpassed color variation by a scaling factor alpha, and reconstructs.
-    """
+    """Amplifies temporal color variations within the cardiac band."""
 
     def __init__(
         self,
@@ -80,24 +72,19 @@ class EulerianVideoMagnifier:
 
         frames_top = np.array(frames_top)  # [T, H_top, W_top, 3]
 
-        # Design causal/zero-phase bandpass filter
         nyq = 0.5 * fps
         low = min(0.95, max(0.01, self.lowcut_hz / nyq))
         high = min(0.99, max(low + 0.05, self.highcut_hz / nyq))
         sos = butter(2, [low, high], btype='bandpass', output='sos')
 
-        # Filter along temporal axis
         filtered = sosfilt(sos, frames_top, axis=0)
 
-        # Write output video
         fourcc = cv2.VideoWriter_fourcc(*'mp4v')
         H, W = raw_frames[0].shape[:2]
         out = cv2.VideoWriter(output_video_path, fourcc, fps, (W, H))
 
         for i in range(T):
-            # Upsample bandpassed variation to original frame size
             bandpassed_up = cv2.resize(filtered[i], (W, H), interpolation=cv2.INTER_LINEAR)
-            # Add amplified variation to original raw frame
             rec = raw_frames[i].astype(np.float32) + (self.alpha * bandpassed_up * 255.0)
             rec_bgr = np.clip(rec, 0, 255).astype(np.uint8)
             out.write(rec_bgr)

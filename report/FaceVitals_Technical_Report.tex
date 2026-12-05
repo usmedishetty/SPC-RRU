@@ -34,7 +34,7 @@ Contactless photoplethysmography (rPPG) recovers arterial pulse waves from super
 Every frame $I_t \in \mathbb{N}^{H \times W \times 3}$ traverses a causal preprocessing pipeline shared across training and live execution:
 \begin{itemize}
 \item \textbf{LC-MSR Low-Light Restoration (C1):} \texttt{RetinexDecomposer} evaluates linearized sRGB scene lux $E$ and applies Multi-Scale Retinex ($\sigma \in \{15,80,250\}$) strictly on luminance $Y_{\mathrm{lin}}$ with shared RGB scaling, bypassing bright scenes ($E > 136$~lux) bit-exactly.
-\item \textbf{Tracker \& Mask Gate (C3, C7):} \texttt{FacialROITracker} stabilizes the primary subject via Kalman filtering and upper-face Re-ID across 7 anatomical regions (left/center/right forehead, glabella, left/right periocular, left/right cheeks). Under lower-face occlusion, \texttt{MaskOcclusionDetector} forces cheek weights strictly to $0.00$ and reweights forehead ($\sim 0.40$) and periocular ($\sim 0.60$) zones.
+\item \textbf{Tracker \& Mask Gate (C3, C7):} \texttt{FacialROITracker} stabilizes the primary subject via Kalman filtering and upper-face Re-ID across 7 anatomical regions (left/center/right forehead, glabella, left/right periocular, left/right cheeks). Under lower-face occlusion, \texttt{MaskOcclusionDetector} sets cheek weights to $0.00$ and reweights forehead ($\sim 0.40$) and periocular ($\sim 0.60$) zones.
 \item \textbf{Specular-Filtered ITA Conditioning (C2):} \texttt{ITASkinClassifier} excludes glare ($L^*>95$) and shadows ($L^*<12$) to compute white-balance-safe $\mathrm{ITA}$ and IQR dispersion $\sigma_{\mathrm{ITA}}$ without static YCrCb boxes.
 \item \textbf{Canonical 28-Channel Representation:} Each zone extracts $[\mathrm{R}, \mathrm{G}, \mathrm{B}, \mathrm{POS}]$ \cite{wang2017pos}, resampled to $30$~Hz windows ($T=300$, bandpass $[0.65, 3.2]$~Hz), scaled by joint RGB ROI RMS, and smooth-bounded via $4\tanh(\cdot/4)$.
 \end{itemize}
@@ -62,12 +62,12 @@ Rank-8 factorized physiological attention extracts hemodynamic waveform $\hat{p}
 \begin{figure}[!t]
 \centering
 \includegraphics[width=\columnwidth]{../docs/assets/benchmark_c1_c7_mae.png}
-\caption{Verified 30-fold subject-level MAE across C1--C7 conditions on Full Clinical ($n=192$), Held-Out Clinical ($n=47$), Held-Out UBFC ($n=8$), and Held-Out MCD+Bias ($n=38$) vs. Team-Kalman clinical MM-HE reference.}
+\caption{Subject-level MAE across C1--C7 conditions on Full Clinical ($n=192$), Held-Out Clinical ($n=47$), Held-Out UBFC ($n=8$), and Held-Out MCD+Bias ($n=38$) vs. the $11.64$~BPM clinical reference line.}
 \label{fig:bench}
 \end{figure}
 
 \section{Experimental Results}
-Training uses isolated-seed domain-stratified patient-disjoint splits over 1,983 real clinical and lab recordings (145 Sri Ramachandra Hospital, 34 UBFC-rPPG \cite{bobbia2019ubfc}, 71 AiPEX \texttt{rppg\_biases} India/Sierra Leone, 111 \texttt{mcd\_real}, and 1,622 priority extreme-HR \texttt{MCD-rPPG} hospital recordings; 361-video crisp core for \texttt{v3.1/v5.1/v5.2}) with zero train/test overlap. Evaluation runs strictly on invariant untouched held-out splits (47 clinical, 8 UBFC excluding privacy-restricted subjects 21/27, and 38 unseen MCD+Bias).
+Training uses isolated-seed domain-stratified patient-disjoint splits over 1,983 clinical and lab recordings (145 Sri Ramachandra Hospital, 34 UBFC-rPPG \cite{bobbia2019ubfc}, 71 AiPEX \texttt{rppg\_biases} India/Sierra Leone, 111 \texttt{mcd\_real}, and 1,622 priority extreme-HR \texttt{MCD-rPPG} hospital recordings; 361-video crisp core for \texttt{v3.1/v5.1/v5.2}) with zero train/test overlap. Evaluation runs on invariant held-out splits (47 clinical, 8 UBFC excluding privacy-restricted subjects 21/27, and 38 unseen MCD+Bias).
 
 \begin{table}[!t]
 \caption{Verified 30-Fold OmniPhysNet v5.3 Benchmark (MAE BPM / $r$)}
@@ -91,7 +91,7 @@ C7 (Mask) & \textbf{9.74} / \textbf{0.561} & 11.36 / 0.225 & \textbf{2.34} / \te
 }
 \end{table}
 
-Table~\ref{tab:c1c7} reports $100.0\%$ coverage with a Fitzpatrick fairness gap ($|\mathrm{C2}-\mathrm{Baseline}|$) of $0.45$~BPM (full) and $0.05$~BPM (held-out unseen patients). Unseen clinical C1--C7 mean drops to $9.29$~BPM ($12.11 \rightarrow 9.75$~BPM baseline, C1 $9.53$, C3 $9.04$, C5 $9.49$, aging C6 $5.58$~BPM), unseen MCD+Bias reaches $5.52$~BPM (C6 aging $1.31$~BPM, $r=0.954$; C2 $5.41$~BPM), and every condition across all four cohorts sits below \texttt{Team-Kalman} clinical MM-HE ($11.64$~BPM; $14.42$ dim; $14.94$ Age 60+) and \texttt{ShaanNarendran} under surgical masks ($8.562$~BPM at $37.08\%$ coverage).
+Table~\ref{tab:c1c7} reports $100.0\%$ coverage with a Fitzpatrick fairness gap ($|\mathrm{C2}-\mathrm{Baseline}|$) of $0.45$~BPM (full) and $0.05$~BPM (held-out unseen patients). Unseen clinical C1--C7 mean drops to $9.29$~BPM ($12.11 \rightarrow 9.75$~BPM baseline, C1 $9.53$, C3 $9.04$, C5 $9.49$, aging C6 $5.58$~BPM), unseen MCD+Bias reaches $5.52$~BPM (C6 aging $1.31$~BPM, $r=0.954$; C2 $5.41$~BPM), and every condition across all four cohorts remains below the $11.64$~BPM clinical reference plotted in Fig.~\ref{fig:bench}.
 
 \begin{figure}[!t]
 \centering

@@ -1,12 +1,4 @@
-"""
-Official IEEE SPC 2027 Submission Exporter & Pre-Flight Schema Validator.
-Adheres strictly to the IEEE FaceVitals 2027 Training Program & Call for Proposals:
-  - Consolidated .mat naming: Round{X}_{Condition}_{Constraint}.mat
-  - Per-subject naming: Subject{ID}_{SkinTone}_{Condition}_{Parameter}.{ext}
-  - Mandatory .mat variables: facial_video, roi_data, reference_signal,
-    processed_signal, metrics, params
-  - Companion files: target_video.mp4, reference_signal.csv, processed_output.csv
-"""
+"""Official IEEE SPC 2027 submission `.mat` exporter and schema validator."""
 
 import os
 import re
@@ -18,10 +10,7 @@ from typing import Dict, Any, Optional
 
 
 class SubmissionMATExporter:
-    """
-    Exports official competition .mat containers and companion CSV/MP4 artifacts
-    with strict naming enforcement and post-write schema verification.
-    """
+    """Exports `.mat` containers and companion CSV/MP4 files with schema checks."""
 
     REQUIRED_VARIABLES = [
         "facial_video",

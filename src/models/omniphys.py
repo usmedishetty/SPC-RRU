@@ -1,15 +1,5 @@
 """
-OmniPhysNet v2: Biophysical Continuous-Time State-Space + Cross-Zone Vascular &
-Spectral-Harmonic Transformer for IEEE SP Cup 2027 (FaceVitals).
-
-Integrates:
-  1. Cross-Zone Vascular Attention & Quality Gate across 7 anatomical ROIs (C7/C3).
-  2. Dilated Causal Depthwise TCN + Melanin ITA-FiLM conditioning (C2).
-  3. Continuous-Time Diagonal SSM (Delta-t ZOH) for variable/low FPS (C5).
-  4. Factorized Multidimensional Physiological Attention (C6/motion disentanglement).
-  5. Spectral-Harmonic 71-Bin Frequency Network with 2f harmonic comb features
-     and confidence-gated multi-head probability fusion.
-  6. Phase-safe 8+ Component Physical & Fairness Loss Matrix (`has_real_wave` aware).
+OmniPhysNet: Continuous-time state-space and cross-zone spectral network for rPPG.
 """
 
 import math
@@ -113,11 +103,7 @@ class FactorizedPhysAttention(nn.Module):
 
 
 class CrossZoneVascularEncoder(nn.Module):
-    """
-    Separately encodes the 7 facial vascular zones [R, G, B, POS], computes each
-    zone's quality/occlusion weight via Cross-Zone Transformer attention, and outputs
-    both clean fused spatiotemporal features and quality-attended multi-zone spectra.
-    """
+    """Cross-zone transformer encoder and quality gate over 7 facial ROIs."""
 
     def __init__(
         self,
@@ -288,11 +274,7 @@ class CrossZoneVascularEncoder(nn.Module):
 
 
 class SpectralHarmonicHead(nn.Module):
-    """
-    Dual-Domain Frequency-Axis Dilated CNN + Self-Attention over [40..180 BPM, 71 bins].
-    Explicitly combines waveform spectrum, quality-attended multi-zone spectra, latent
-    SSM group spectra, and 2f/0.5f harmonic lookup cues to eliminate octave & 2.5 Hz errors.
-    """
+    """Dual-domain dilated CNN and self-attention over cardiac frequency bins."""
 
     def __init__(
         self,
@@ -386,11 +368,7 @@ class SpectralHarmonicHead(nn.Module):
 
 
 class OmniPhysNet(nn.Module):
-    """
-    OmniPhysNet v2: Cross-Zone Vascular Transformer + Continuous-Time ZOH ODE +
-    Dual-Domain Spectral-Harmonic Architecture.
-    Accepts (B, 28, T) multi-ROI physiological tensor and (B, cond_dim) metadata conditioning.
-    """
+    """Cross-zone rPPG backbone combining causal TCN, diagonal SSM, and spectral-harmonic heads."""
 
     def __init__(
         self,
@@ -441,9 +419,9 @@ class OmniPhysNet(nn.Module):
         self.hr_bin_lo = 40
         self.hr_bin_hi = 180
         self.hr_bin_w = int(hr_bin_w)
-        self.hr_n_bins = (self.hr_bin_hi - self.hr_bin_lo) // self.hr_bin_w + 1  # 71 (v2) or 141 (v3)
+        self.hr_n_bins = (self.hr_bin_hi - self.hr_bin_lo) // self.hr_bin_w + 1
         self.wave_nfft = int(wave_nfft) if wave_nfft is not None else (8192 if self.hr_bin_w == 1 else 4096)
-        # Zero out clinical ground-truth biometrics [age, sbp, dbp, spo2] for HR so prediction relies purely on video optics
+        # Zero out biometric labels [age, sbp, dbp, spo2] so HR inference uses camera signals only.
         self.register_buffer("cam_cond_mask", torch.tensor([1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]))
 
         cen, a_bins, idx_2f, idx_hf = _compute_bpm_bin_matrix(
@@ -454,7 +432,6 @@ class OmniPhysNet(nn.Module):
         self.register_buffer("idx_2f", idx_2f)
         self.register_buffer("idx_hf", idx_hf)
 
-        # Rank-1 Cross-Zone Vascular Encoder & Attention
         self.zone_encoder = CrossZoneVascularEncoder(
             n_zones=7,
             ch_per_zone=4,
@@ -467,18 +444,13 @@ class OmniPhysNet(nn.Module):
             spec_temp=self.spec_temp,
         )
 
-        # 2-Layer Continuous-Time Diagonal Linear Delta-t SSM (C5 <= 10 fps)
         self.ssm_layer1 = ContinuousTimeDiagonalSSM(d_model=latent_dim, d_state=ssm_state_dim)
         self.ssm_layer2 = ContinuousTimeDiagonalSSM(d_model=latent_dim, d_state=ssm_state_dim)
-
-        # Factorized Multidimensional Physiological Attention
         self.factorized_attn = FactorizedPhysAttention(channels=latent_dim, rank=8)
 
-        # Disentanglement Subspace Split (C6)
         self.hemo_proj = nn.Conv1d(latent_dim, latent_dim, kernel_size=1)
         self.tex_proj = nn.Conv1d(latent_dim, 16, kernel_size=1)
 
-        # Waveform Reconstruction Head (temporal residual refinement for crisp BVP peaks)
         self.waveform_head = nn.Sequential(
             nn.Conv1d(latent_dim, 32, kernel_size=5, padding=2),
             nn.GELU(),
@@ -487,7 +459,6 @@ class OmniPhysNet(nn.Module):
             nn.Conv1d(32, 1, kernel_size=1),
         )
 
-        # Spectral-Harmonic Frequency Network (71 bins v2 / 141 bins v3)
         self.spectral_head = SpectralHarmonicHead(
             latent_groups=8,
             n_bins=self.hr_n_bins,
@@ -497,45 +468,21 @@ class OmniPhysNet(nn.Module):
             spec_temp=self.spec_temp,
         )
 
-        # Frequency-aware temporal HR head
         self.hr_feat = nn.Linear(latent_dim + 32, 32)
         self.hr_freq_proj = nn.Linear(latent_dim * 2 + 48 + 48, 32)
         self.hr_head = nn.Linear(32, 2)
         self.hr_bin_head = nn.Linear(32, self.hr_n_bins)
         self.hr_bin_proj = nn.Linear(self.hr_n_bins, self.hr_n_bins)
 
-        # Learned modality reliability prior across [spec, bin, wave] favoring spectral + waveform FFT
         self.head_fusion_logits = nn.Parameter(torch.tensor([1.0, 0.2, 1.1]))
 
-        # SpO2 & BP Multi-Task Heads (Retained cleanly for Round 2+ compatibility)
         self.spo2_head = nn.Linear(latent_dim + 32 + 32 + 4, 2)
         self.bp_head = nn.Linear(latent_dim + 32 + 32 + 4, 4)
 
         self.crlb_floor = CRLBVarianceFloor(min_var_eps=1e-4)
 
-    def load_competitor_weights(self, checkpoint_path: str) -> int:
-        """Warm-starts compatible layers from competitor checkpoint."""
-        try:
-            ckpt = torch.load(checkpoint_path, map_location="cpu")
-            if isinstance(ckpt, dict) and "state_dict" in ckpt:
-                sd = ckpt["state_dict"]
-            elif isinstance(ckpt, dict) and "model" in ckpt:
-                sd = ckpt["model"]
-            else:
-                sd = ckpt
-
-            transferred = 0
-            model_sd = self.state_dict()
-            for k, v in sd.items():
-                if k in model_sd and model_sd[k].shape == v.shape:
-                    model_sd[k].copy_(v)
-                    transferred += 1
-            return transferred
-        except Exception:
-            return 0
-
     def get_arch_config(self) -> Dict[str, Any]:
-        """Serialize architectural dimensions cleanly inside checkpoints."""
+        """Return model hyperparameters saved inside checkpoints."""
         return {
             "in_channels": self.in_channels,
             "cond_dim": self.cond_dim,
@@ -554,7 +501,7 @@ class OmniPhysNet(nn.Module):
 
     @classmethod
     def from_pretrained(cls, checkpoint_path: str, device: str = "cpu", **kwargs) -> "OmniPhysNet":
-        """Loads OmniPhysNet checkpoint cleanly, auto-detecting v2 (71-bin) vs v3 (141-bin + CHROM)."""
+        """Load OmniPhysNet checkpoint, inferring bin width and CHROM flags when missing."""
         path = Path(checkpoint_path)
         if path.exists():
             ckpt = torch.load(path, map_location=device, weights_only=False)
@@ -611,33 +558,29 @@ class OmniPhysNet(nn.Module):
         B, C, T = x_channels.shape
         device = x_channels.device
 
-        # Embed strictly camera-observable context [ITA, lux, fps, occlusion] to block biometric leakage
+        # Mask out clinical ground-truth biometrics [age, sbp, dbp, spo2] during HR inference
         cond_cam = cond * self.cam_cond_mask.to(cond.dtype)
-        c_embed = self.cond_embed(cond_cam)  # [B, 32]
+        c_embed = self.cond_embed(cond_cam)
 
-        # Cross-Zone Vascular Encoder + Quality Attention
         zone_feat, zone_spectra, zone_weights, zone_ctx = self.zone_encoder(
             x_channels, c_embed, self.A_bins, nfft=self.wave_nfft
         )
 
-        # Combine classic stem + quality-attended zone temporal features
         x = self.stem(x_channels) + self.zone_encoder.zone_gamma * zone_feat
         for block in self.tcn_blocks:
             x = block(x, c_embed)
 
-        # Continuous-Time Diagonal SSM Sequence Modeling
         h1_init, h2_init = ssm_states if ssm_states is not None else (None, None)
         g1, h1_next = self.ssm_layer1(x, delta_t=delta_t, h_init=h1_init)
         g2, h2_next = self.ssm_layer2(g1 + x, delta_t=delta_t, h_init=h2_init)
         feat_ssm = g2 + x
         feat = self.factorized_attn(feat_ssm)
 
-        # Disentangle hemodynamic pulse from slow texture artifacts
         z_hemo_seq = self.hemo_proj(feat)
         z_tex_seq = self.tex_proj(feat)
         waveform = self.waveform_head(z_hemo_seq).squeeze(1)
 
-        # AC-preserving pooling (never discard oscillating cardiac energy via mean-only pooling)
+        # Include AC dispersion stats alongside mean so oscillating cardiac energy is preserved
         z_hemo = z_hemo_seq.mean(dim=-1)
         z_tex = z_tex_seq.mean(dim=-1)
         z_hemo_std = torch.std(z_hemo_seq, dim=-1)
@@ -647,7 +590,6 @@ class OmniPhysNet(nn.Module):
             else torch.zeros_like(z_hemo)
         )
 
-        # Dual-Domain Spectral-Harmonic Frequency Network
         w_logits = self.wave_logits(waveform)
         spec_logits, spec_summary = self.spectral_head(
             w_logits=w_logits,
@@ -771,7 +713,7 @@ class OmniPhysNet(nn.Module):
         device: Union[str, torch.device] = "cpu",
         ckpt_path: Optional[Union[str, Path]] = None,
     ) -> Tuple[List["OmniPhysNet"], str, str]:
-        """Load active champion cross-generation ensemble (v5.3: v3.1+v3.3+v4.0+v5.0+v5.1+v5.2) or best available fallback."""
+        """Load the v5.3 30-fold ensemble or best available checkpoint subset."""
         cdir = Path(ckpt_dir)
         dev_str = str(device)
         if ckpt_path is not None and Path(ckpt_path).exists():
@@ -784,9 +726,7 @@ class OmniPhysNet(nn.Module):
         v5_folds = sorted(cdir.glob("omniphys_v5_fold*.pt"))
         v4_folds = sorted(cdir.glob("omniphys_v4_fold*.pt"))
         v33_folds = sorted(cdir.glob("omniphys_v33_fold*.pt"))
-        v32_folds = sorted(cdir.glob("omniphys_v32_fold*.pt"))
         v3_folds = sorted(cdir.glob("omniphys_v3_fold*.pt"))
-        v2_folds = sorted(cdir.glob("omniphys_v2_fold*.pt"))
 
         if (
             len(v52_folds) == 5
@@ -819,34 +759,15 @@ class OmniPhysNet(nn.Module):
         elif v4_folds:
             eval_ckpts = v4_folds
             ver_label = "v4.0"
-        elif v32_folds:
-            eval_ckpts = v32_folds
-            ver_label = "v3.2"
+        elif v33_folds:
+            eval_ckpts = v33_folds
+            ver_label = "v3.3"
         elif v3_folds:
             eval_ckpts = v3_folds
             ver_label = "v3.1"
-        elif v2_folds:
-            eval_ckpts = v2_folds
-            ver_label = "v2.1"
         else:
-            candidates = [
-                cdir / "omniphys_v52_rank1_best.pt",
-                cdir / "omniphys_v51_rank1_best.pt",
-                cdir / "omniphys_v5_rank1_best.pt",
-                cdir / "omniphys_v4_rank1_best.pt",
-                cdir / "omniphys_v33_rank1_best.pt",
-                cdir / "omniphys_v32_rank1_best.pt",
-                cdir / "omniphys_v3_rank1_best.pt",
-                cdir / "omniphys_v2_rank1_best.pt",
-                cdir / "omniphys_round1_quality_best.pt",
-                cdir / "omniphys_continuous_best.pt",
-                cdir / "omniphys_round1_champion.pt",
-                cdir / "omniphys_clinical_final.pt",
-                cdir / "omniphys_clinical_best.pt",
-                cdir / "omniphys_best.pt",
-            ]
-            eval_ckpts = [c for c in candidates if c.exists()][:1]
-            ver_label = eval_ckpts[0].stem if eval_ckpts else "v4.1"
+            eval_ckpts = sorted(cdir.glob("omniphys_*.pt"))[:1]
+            ver_label = eval_ckpts[0].stem if eval_ckpts else "v5.3"
 
         models: List[OmniPhysNet] = []
         loaded_names: List[str] = []
@@ -928,14 +849,7 @@ class OmniPhysNet(nn.Module):
 
 
 class OmniPhysComprehensiveLoss(nn.Module):
-    """
-    Phase-Safe Multi-Task Physics, Spectral & Fairness Loss Matrix:
-      1. Lag-tolerant Negative Pearson waveform loss (applied ONLY where real PPG exists)
-      2. 71-Bin Gaussian KL losses across Spectral-Harmonic, Latent Bin, and Wave FFT heads
-      3. Direct & Fused HR Huber losses
-      4. Nyquist-normalized Harmonic Oscillator ODE residual + Cardiac Spectral Peak losses
-      5. SiNC Bandwidth + Spectral Sparsity Entropy + Harmonic Comb + Fairness + CRLB NLL
-    """
+    """Combined waveform, spectral-bin, harmonic-comb, fairness, and uncertainty loss."""
 
     def __init__(
         self,
@@ -1130,13 +1044,12 @@ class OmniPhysComprehensiveLoss(nn.Module):
         losses: Dict[str, torch.Tensor] = {}
         total = y_pred.new_tensor(0.0)
 
-        # 1. Phase-safe Pearson loss (only real contact PPG waveforms, or all if unflagged)
+        # Phase-safe Pearson loss (only where real contact PPG waveforms exist)
         if gt_wave is not None and gt_wave.shape == y_pred.shape:
             l_pearson = self.negative_pearson_loss(y_pred, gt_wave, mask=has_real_wave)
             losses["loss_pearson"] = l_pearson
             total = total + self.lambda_pearson * l_pearson
 
-        # 2. Direct, Fused, and 71-Bin Multi-Head HR Losses
         if gt_hr is not None:
             hr_pred = preds["hr"]["pred"]
             hr_fused = preds["hr"].get("fused", hr_pred)

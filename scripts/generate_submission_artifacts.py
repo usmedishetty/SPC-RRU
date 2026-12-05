@@ -1,12 +1,4 @@
-"""
-Official IEEE SPC 2027 Phase 1 Submission Artifact Packager.
-Generates authentic Round 1 deliverables from a REAL unseen human facial video
-(UBFC-rPPG unseen test subject) + genuine synchronized finger pulse-oximeter
-ground truth evaluated end-to-end by OmniPhysNet v2.1 (`run_round1_pipeline`):
-  1. Round1_Baseline_None.mat (HDF5/MATLAB v7.3 with all 6 mandatory fields)
-  2. Companion CSVs: reference_signal.csv, processed_output.csv, Subject*_HR.csv
-  3. Companion MP4s: target_video.mp4 and evm_pulse_amplified_demo.mp4
-"""
+"""Builds Round 1 submission artifacts from an unseen UBFC-rPPG subject."""
 
 import os
 import sys
@@ -30,10 +22,7 @@ from src.submission.process_round1 import run_round1_pipeline
 
 
 def _build_real_ubfc_video_and_ref(subject_id: str = "subject13", max_frames: int = 450):
-    """
-    Assemble a clean 256x256 MP4 clip and synchronized CMS50E ground-truth HR CSV
-    from an unseen UBFC subject (never using privacy-restricted subjects 21 or 27).
-    """
+    """Build a 256x256 MP4 clip and reference HR CSV for a UBFC subject."""
     if subject_id in ("subject21", "subject27"):
         raise ValueError("Subjects 21 and 27 cannot be exported per UBFC license.")
 
@@ -96,15 +85,13 @@ def _build_real_ubfc_video_and_ref(subject_id: str = "subject13", max_frames: in
 
 
 def generate_submission():
-    print("=== GENERATING AUTHENTIC IEEE SPC 2027 PHASE 1 SUBMISSION ASSETS ===")
+    print("Generating Round 1 submission artifacts...")
     out_dir = ROOT / "results" / "submission_package"
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # Clear legacy Subject001 dummy CSV if present
     for old_f in out_dir.glob("Subject*.csv"):
         old_f.unlink()
 
-    # Run end-to-end on unseen held-out UBFC subject (subject13: unseen in all folds!)
     raw_mp4, ref_csv, fps, sid = _build_real_ubfc_video_and_ref("subject13", max_frames=450)
     try:
         res = run_round1_pipeline(

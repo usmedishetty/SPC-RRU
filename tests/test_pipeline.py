@@ -1,9 +1,4 @@
-"""
-Comprehensive Unit & Integration Test Suite for FaceVitals-SPC v2.0.
-Verifies all upgraded modules across Constraints C1-C7, Hybrid Teacher & Distilled
-Streaming Student, Continuous-Time Delta-t SSM, Biophysical Priors, CRLB Floor,
-Confidence-Gated Router, Fairness Metrics, and Automated .mat/.csv Submission Export.
-"""
+"""Unit and integration tests for preprocessing, classical extractors, models, metrics, and export."""
 
 import os
 import sys
@@ -44,19 +39,16 @@ from src.submission.mat_exporter import SubmissionMATExporter
 
 def test_retinex_lc_msr_preserves_chromaticity():
     decomposer = RetinexDecomposer(scales=[15, 80])
-    # Dim low-light image with known R:G:B ratio (important for Round 2 SpO2)
     frame = np.full((120, 160, 3), [36, 24, 18], dtype=np.uint8)
     res = decomposer.adapt_illumination(frame, lux_est=25.0)
     assert res["norm_rgb"].shape == frame.shape
     assert res["norm_rgb"].dtype == np.uint8
-    assert res["blend_beta"] > 0.7  # Engages strongly below 50 lux
-    # Linearized R/B ratio must stay invariant under uniform luminance gain
+    assert res["blend_beta"] > 0.7
     lin_in = np.power(frame.astype(np.float32) / 255.0, 2.2)
     ratio_in = float(np.mean(lin_in[:, :, 0]) / np.mean(lin_in[:, :, 2]))
     ratio_out = float(np.mean(res["linear_rgb"][:, :, 0]) / np.mean(res["linear_rgb"][:, :, 2]))
     assert abs(ratio_in - ratio_out) / ratio_in < 0.05
 
-    # Backward-compatible API
     out_legacy = decomposer.multi_scale_retinex(frame)
     assert out_legacy.shape == frame.shape
 
@@ -74,7 +66,6 @@ def test_ita_active_conditioning_and_vitiligo():
     assert cond["e_ita"].shape == (10,)
     assert abs(float(np.sum(cond["patch_weights"])) - 1.0) < 1e-4
 
-    # Synthetic vitiligo split patch: half dark, half depigmented light
     vit_roi = np.concatenate([dark_roi[:, :16, :], light_roi[:, :16, :]], axis=1)
     cond_vit = ITASkinClassifier.compute_conditioning(vit_roi)
     assert cond_vit["vitiligo_detected"] is True
@@ -84,7 +75,6 @@ def test_ita_active_conditioning_and_vitiligo():
 def test_face_tracker_target_lock_and_bystander_rejection():
     tracker = FacialROITracker(reid_cosine_threshold=0.60)
     frame = np.zeros((240, 320, 3), dtype=np.uint8)
-    # Create distinct textured target face at left-center and distinct bystander at right
     rng1 = np.random.default_rng(1)
     rng2 = np.random.default_rng(2)
     target_patch = rng1.integers(110, 175, (80, 80, 3), dtype=np.uint8)
@@ -92,13 +82,11 @@ def test_face_tracker_target_lock_and_bystander_rejection():
     frame[70:150, 60:140] = target_patch
     frame[60:155, 200:295] = bystander_patch
 
-    # Frame 1: enroll target exclusively
     res1 = tracker.track_and_extract(frame, candidate_boxes=[(60, 70, 80, 80)])
     assert res1["locked"] is True
     assert res1["rois"]["forehead"].shape[0] > 0
     assert res1["rois"]["left_periocular"].shape[0] > 0
 
-    # Frame 2: larger bystander appears elsewhere; tracker must stay locked on original target
     res2 = tracker.track_and_extract(frame, candidate_boxes=[(62, 71, 80, 80), (200, 60, 95, 95)])
     assert res2["locked"] is True
     assert res2["bystanders_rejected"] == 1
@@ -106,7 +94,6 @@ def test_face_tracker_target_lock_and_bystander_rejection():
 
 
 def test_occlusion_detector_skin_tone_invariant():
-    # Dark skin Fitzpatrick V-VI unmasked (previously broken by hardcoded YCrCb boxes!)
     fh_dark = np.full((24, 24, 3), [75, 52, 40], dtype=np.uint8)
     lc_dark = np.full((24, 24, 3), [73, 50, 39], dtype=np.uint8)
     rc_dark = np.full((24, 24, 3), [76, 53, 41], dtype=np.uint8)
@@ -114,7 +101,6 @@ def test_occlusion_detector_skin_tone_invariant():
     assert not is_masked
     assert weights["left_cheek"] > 0.0
 
-    # Masked with blue surgical mask on cheeks
     lc_mask = np.full((24, 24, 3), [50, 150, 220], dtype=np.uint8)
     rc_mask = np.full((24, 24, 3), [50, 150, 220], dtype=np.uint8)
     is_masked_m, _, weights_m = MaskOcclusionDetector.detect_occlusion(fh_dark, lc_mask, rc_mask)
@@ -205,10 +191,9 @@ def test_crlb_floor_and_biophysical_priors():
 
 
 def test_ssm_streaming_equivalence_teacher_student_and_multitask_loss():
-    # 1. Verify O(1) streaming SSM step matches full sequence scan identically
     ssm = ContinuousTimeDiagonalSSM(d_model=16, d_state=8)
     x_seq = torch.randn(2, 16, 12)
-    dt_seq = torch.full((2, 12), 0.1)  # 10 fps C5 interval
+    dt_seq = torch.full((2, 12), 0.1)
     y_full, h_full = ssm(x_seq, delta_t=dt_seq)
 
     h_step = torch.zeros(2, 16, 8)
@@ -220,7 +205,6 @@ def test_ssm_streaming_equivalence_teacher_student_and_multitask_loss():
     assert torch.allclose(y_full, y_stream, atol=1e-5)
     assert torch.allclose(h_full, h_step, atol=1e-5)
 
-    # 2. Hybrid Local-Global Teacher forward pass
     teacher = HybridLocalGlobalTeacher(in_channels=6, d_model=32, cond_dim=10, hemo_dim=64, tex_dim=16)
     x_vid = torch.randn(4, 6, 30, 8, 8)
     e_ita = torch.randn(4, 10)
@@ -228,7 +212,6 @@ def test_ssm_streaming_equivalence_teacher_student_and_multitask_loss():
     assert t_out["waveform"].shape == (4, 30)
     assert torch.all(t_out["sbp"]["pred"] > t_out["dbp"]["pred"])
 
-    # 3. Distilled TraceSpaceStudent forward + full Multi-Task Loss backward pass
     student = TraceSpaceStudent(num_patches=16, metadata_dim=5, latent_dim=64)
     x_tr = torch.randn(4, 48, 30)
     meta = torch.tensor([

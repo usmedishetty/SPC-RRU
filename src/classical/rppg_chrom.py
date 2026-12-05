@@ -1,15 +1,9 @@
-"""
-Chrominance-based rPPG (CHROM) Projection Algorithm.
-de Haan & Jeanne, IEEE TBME 2013: Robust pulse rate from chrominance features.
-"""
+"""Chrominance-based rPPG (CHROM) projection (de Haan & Jeanne, IEEE TBME 2013)."""
 
 import numpy as np
 
 class CHROMAlgorithm:
-    """
-    Implements overlap-add Chrominance-based (CHROM) projection
-    across sliding temporal windows.
-    """
+    """Overlap-add Chrominance-based (CHROM) extractor."""
     def __init__(self, fps: float = 30.0, win_sec: float = 1.6):
         self.fps = fps
         self.win_len = max(8, int(fps * win_sec))

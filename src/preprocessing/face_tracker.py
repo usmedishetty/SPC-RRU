@@ -1,11 +1,5 @@
 """
-Confidence-Gated Target-Locked Multi-Face Tracker & 6-Zone Anatomical ROI Extractor.
-Addresses:
-  - C3 (Multi-Face Tracking): Constant-velocity Kalman filter + upper-face Re-ID
-    embedding cosine association strictly isolates the designated target and rejects bystanders.
-  - C4 (Low Resolution): Relative-fraction 6-zone anatomical geometry scales from 1080p to QVGA.
-  - C6 (Aging Skin): Edge-preserving bilateral diffuse/wrinkle-texture decomposition.
-  - C7 (Masked Face >= 40%): Upper-face Re-ID enrollment and periocular/forehead/glabella zones.
+Target-locked multi-face Kalman/Re-ID tracker and 7-zone ROI extractor.
 """
 
 import cv2
@@ -14,13 +8,7 @@ from typing import Dict, Tuple, Optional, Any, List
 
 
 class FacialROITracker:
-    """
-    Target-locked multi-face tracker combining:
-      1. Multi-scale face detection (pluggable OpenCV YuNet/DNN or CLAHE-enhanced detector).
-      2. Constant-velocity 2D Kalman Filter for smooth motion prediction & Mahalanobis gating.
-      3. Mask-invariant 128-D upper-face Re-ID appearance embedding for bystander rejection (C3).
-      4. Six anatomical vascular ROIs + bilateral diffuse/texture split (C6) + occlusion gating (C7).
-    """
+    """Target-locked Kalman + upper-face Re-ID tracker and anatomical ROI extractor."""
 
     ZONE_NAMES = (
         "left_forehead",

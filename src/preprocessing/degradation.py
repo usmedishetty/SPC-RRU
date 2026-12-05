@@ -1,13 +1,4 @@
-"""
-Physical Degradation & Constraint Stress-Testing Engine (Constraints C1-C7).
-Simulates real-world deployment degradations aligned with IEEE SPC 2027 MATLAB verification:
-- C1: Low-light illuminance (<= 50 lux) with Poisson shot & Gaussian read noise
-- C3: Multi-face bystander injection
-- C4: Low camera resolution (VGA/QVGA) & DCT compression artifacts
-- C5: Temporal frame decimation (<= 10 fps) + jittered timestamps (delta_t)
-- C6: Aging-skin high-frequency wrinkle shadow overlay (edge/Gabor kernels)
-- C7: >= 40% lower-face surgical mask occlusion patch
-"""
+"""Synthetic constraint degradations for C1, C4, C5, C6, and C7 testing."""
 
 import cv2
 import numpy as np
@@ -15,9 +6,7 @@ from typing import List, Tuple, Optional
 
 
 class PhysicalDegradationSimulator:
-    """
-    Physics-grounded degradation simulator matching IEEE SP Cup 2027 Call for Proposals.
-    """
+    """Applies calibrated optical, spatial, temporal, and occlusion degradations."""
 
     @staticmethod
     def simulate_low_light(

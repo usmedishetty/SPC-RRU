@@ -1,10 +1,4 @@
-"""
-Differentiable Biophysical Skin Optics & Hemodynamic Prior Engine.
-Demotes Kubelka-Munk (Round 2 SpO2) and Windkessel (Round 3 BP) from brittle standalone
-algebraic estimators into Differentiable Physiological Priors integrated into the neural
-network's training loss and runtime plausibility bounds, while preserving NumPy forward
-utilities for offline physics verification.
-"""
+"""Differentiable Kubelka-Munk skin optics and Windkessel hemodynamic priors."""
 
 import numpy as np
 import torch
@@ -69,12 +63,7 @@ class KubelkaMunkSkinOptics:
 
 
 class DifferentiableKubelkaMunkPrior(nn.Module):
-    """
-    Differentiable Kubelka-Munk Optical Prior for Round 2 SpO2 regularization.
-    Maps temporal AC/DC Ratios-of-Ratios (R_RB, R_RG) and melanin proxy (ITA) to a
-    physics-admissible SpO2 prior manifold F_KM(R_RB, R_RG, ITA) in [70%, 100%] and
-    computes the smooth physics consistency penalty ||SpO2_hat - F_KM||^2.
-    """
+    """Differentiable Kubelka-Munk optical prior for SpO2 regularization."""
 
     def __init__(self, learnable_calibration: bool = True):
         super().__init__()
@@ -241,12 +230,7 @@ class WindkesselBPModel:
 
 
 class DifferentiableWindkesselPrior(nn.Module):
-    """
-    Differentiable 2-Element Windkessel Hemodynamic Prior for Round 3 BP regularization.
-    Enforces diastolic exponential decay consistency:
-        ln(SBP_hat / DBP_hat)  ~=  T_dia / tau_WK
-    and guarantees physiological pressure ordering (SBP > MAP > DBP).
-    """
+    """Differentiable 2-element Windkessel decay prior for BP regularization."""
 
     def __init__(self):
         super().__init__()

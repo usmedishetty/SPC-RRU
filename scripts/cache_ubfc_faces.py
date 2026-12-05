@@ -1,8 +1,4 @@
-"""
-Extract 7-zone vascular RGB traces and synchronized CMS50E finger pulse oximeter
-waveforms/HR from the local UBFC-rPPG archive (UBFC-rPPG-Faces.zip + metadata.csv
-+ DATASET_2 ground_truth.txt) into data/cached_features/ubfc/<subject_id>.npz.
-"""
+"""Extracts 7-zone RGB traces and reference waveforms from UBFC-rPPG into cached NPZ files."""
 
 import shutil
 import sys

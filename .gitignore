@@ -55,6 +55,7 @@ logs/
 models/pretrained/*.pt
 models/checkpoints/omniphys_latest.pt
 models/checkpoints/*_backup*.pt
+models/checkpoints/*.json
 
 # OS / Editor Artifacts
 .DS_Store
