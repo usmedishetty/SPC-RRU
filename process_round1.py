@@ -1,4 +1,4 @@
-"""Root CLI entrypoint forwarding directly to src.submission.process_round1."""
+"""Round 1 CLI entrypoint forwarding to src.submission.process_round1."""
 
 from src.submission.process_round1 import main, run_round1_pipeline
 
