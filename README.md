@@ -1,4 +1,4 @@
-# FaceVitals — OmniPhysNet v5.3 (IEEE SP Cup 2027)
+# FaceVitals OmniPhysNet v5.3 (IEEE SP Cup 2027)
 
 [![Competition](https://img.shields.io/badge/IEEE_SP_Cup-2027_Round_1-0f172a?style=flat-square)](https://sp-cup.vercel.app/#rounds)
 [![Team](https://img.shields.io/badge/Team-FemtoSecSazz_(ID:_28898)-1d4ed8?style=flat-square)](https://github.com/usmedishetty/SPC-RRU)
