@@ -5,13 +5,12 @@
 **Phase:** Approved Phase 1 → **Handing off implementation to the RTX 4070 host session**  
 **Execution Split:** Development, data download, training, evaluation, and benchmarking happen on the **RTX 4070 host** (where datasets live). The **laptop is for editing/planning only**.  
 **System:** **RAC-Net v2** (*rPPG-Anchored Coupled Network*) extending read-only Round 1 `OmniPhysNet v5.3`  
-**Round 1 Pin:** `HEAD = e865b878cd6caa525c5cc4110892f2c57bf76220` (original root tree SHA `1c79b150f4a6f7166385ee94571c2c0a20848edb`; see §1.4 for the tracked-path immutability hash excluding `docs/` and `round2/`)  
+**Round 1 Pin:** `HEAD = e865b878cd6caa525c5cc4110892f2c57bf76220` (106-path immutability SHA-256 `df6f3888f9bedac932f289f3c0c1170314c93011e65b783302d9df2f1ab57dc0`; see §1.4)  
 **Official Spec:** `2027-SP-Cup-Official-Document-FaceVitals.pdf` (SHA-256 `57B4CE6C2A2BEB255757B7097106687A56561ACF38446335E2E2EE7F7815CD55`)  
 **Deadline:** **16 January 2027** (26 days from 2026-12-21; confirm exact portal cut-off time and timezone)
 
-> **Unresolved inputs explicitly flagged (NOT fabricated):**
-> - The Google Drive dataset link is **intentionally NOT written into any file in this repository**. It will be supplied directly in the RTX 4070 session and stored only in a git-ignored local config outside version control.
-> - *"Earlier edits a–e"* referenced in the approval message were **not present in this conversation transcript**. They must be supplied/confirmed at the start of the 4070 session before M1 coding begins.
+> **Data-link handling:** The Google Drive dataset link is **intentionally NOT written into any file in this repository**. It will be supplied directly during the RTX 4070 session and stored only in a git-ignored local config outside version control.
+> *(All five team edits **a–e** have been incorporated into §§1.3, 2, 4, 7, 9, and 10 below.)*
 
 ---
 
@@ -34,10 +33,11 @@ Every reported figure must come from a logged run (`config`, `seed`, `git_hash`,
 
 | Criterion | Metric | Frozen Target / Bar | Notes |
 |---|---|---|---|
-| **HR Non-Regression** | MAE, RMSE, Pearson *r* on identical subject-wise test windows vs. Round 1 **per claimed slice** | MAE & RMSE ≤ **+3.0% rel**; Pearson *r* drop ≤ **0.02 abs** (and ≥ `0.97 × r_R1`) **per slice** | Checked via `1e-5` passthrough parity on same device/precision. **Explicit caveat:** HR `MAE < 1 BPM` is **NOT** expected on clinical data (Round 1 held-out clinical baseline = `9.75 BPM`, `r=0.431`), and the IEEE report **must state this explicitly**. |
-| **SpO₂ Primary** | MAE (%) **and** skill CI **on every claimed constraint slice** | **MAE < 1.0%** **AND** skill 95% bootstrap CI lower bound **`> 0.0`** on **every claimed slice** | Window-level (time-series labels) and recording/subject-level; never pass a slice on pooled metrics alone |
+| **HR Non-Regression** | MAE, RMSE, Pearson *r* on identical subject-wise test windows vs. Round 1 **per claimed slice** | MAE & RMSE ≤ **+3.0% rel**; Pearson *r* drop ≤ **0.02 abs** (and ≥ `0.97 × r_R1`) **per slice** | **Explicit caveat:** HR `MAE < 1 BPM` is **NOT** expected on clinical data (Round 1 held-out clinical baseline = `9.75 BPM`, `r=0.431`), and the IEEE report **must state this explicitly**. |
+| **Parity Tolerance** *(edit d)* | Round 1 passthrough HR & normalized waveform | **`1e-5` same device & precision**; cross-device **FP32** (GPU / CPU / Pi / ONNX): **`1e-3` BPM** HR & **`1e-3`** normalized waveform (and **`1e-2` BPM** max diff if FP16/quantized, logged separately) | Verify per-device parity in M1 and cross-device/ONNX/Pi parity by M2/M4 |
+| **SpO₂ Primary** | MAE (%) **and** skill CI **on every claimed constraint slice** | **MAE < 1.0%** **AND** skill 95% bootstrap CI lower bound **`> 0.0`** on **every claimed slice** | Scalar-per-recording labels evaluated **at recording level** *(edit b)*; window-level only on time-series labels (UBFC-1) |
 | **SpO₂ Context** | RMSE (%), Pearson *r*, Bias, ARMS (%) | Report all; reference **ARMS ≤ 3.0%** | Quote ISO 80601-2-61 *as context only, NOT certification* |
-| **SpO₂ Non-Triviality** | `skill = 1 − MAE_model / MAE_median` | 95% subject-cluster bootstrap CI lower bound **`> 0.0`** on **every claimed slice** | Compare against train-fold median & calibrated Path A v2. **Drop oracle-constant & within-subject *r* for scalar-per-recording labels** (retain only for time-series labels such as UBFC-1!) |
+| **SpO₂ Non-Triviality** | `skill = 1 − MAE_model / MAE_median` | 95% subject-cluster bootstrap CI lower bound **`> 0.0`** on **every claimed slice** | Compare against train-fold median & calibrated Path A v2. **Oracle-constant & within-subject *r* are used ONLY on time-series labels (UBFC-1)** — never on scalar-per-recording labels *(edit b)* |
 | **Fairness (C2)** | Per-Fitzpatrick-type (I–VI) & ITA-bin MAE vs. pooled mean | Within **±25% rel** of pooled MAE (small-`n` noise floor: `±0.15%` SpO₂ / `±1.5 BPM` HR) | Report `Δ_Fitz = max_g − min_g` and `(n_subjects, n_windows)` per bin; flag `n < 5` as underpowered |
 | **Sensitivity Probe** | R vs. B pulsatile AC scaling on real windows | Higher R/B → **lower** predicted SpO₂ with sensible negative slope | Otherwise explicitly flag as **mean collapse** |
 | **Risk–Coverage** | MAE vs. coverage fraction sorted by SQI / `σ` | Always plotted/tabulated beside **100%-coverage unconditional metrics** | Both HR and SpO₂ |
@@ -52,10 +52,9 @@ Every reported figure must come from a logged run (`config`, `seed`, `git_hash`,
 | **Full evaluation** | **C1** (low light ≤ 50 lux), **C2** (Fitzpatrick I–VI / ITA / vitiligo), **C4** (VGA/QVGA), **C5** (≤ 10 fps, ≤ 500 kbps), **C7** (≥ 40% lower-face mask) | Full raw-video degradation matrix (C2 on real stratified subjects), SpO₂ target (`MAE < 1.0%` + skill CI `> 0`), HR per-slice non-regression, risk–coverage, bootstrap CIs | `C2` = **real** (ITA-verified); `C1`, `C4`, `C5`, `C7` = **emulated** (unless real constrained captures added) |
 | **Lighter evaluation** | **C3** (multi-person / motion), **C6** (aging skin **60–70+**) | Targeted evaluation: `C3` 2-face composite target-lock & contamination spot-suite + motion slice; `C6` real **`60–70+`** reported separately from `55–59` (+ supplementary `imfilter` stress) | Real `60–70+` subjects = **real** (flag small `n`!); `C3` composites & `imfilter` aging = **emulated** |
 
-**Round 1 Immutability Test (fixes root-tree-SHA drift):**  
-The repo root tree SHA (`1c79b150f4a6f7166385ee94571c2c0a20848edb`) changes as soon as `docs/` or `round2/` exist. Define the immutability test as a **SHA-256 over the `git ls-tree -r` entries for Round 1 tracked paths at commit `e865b878cd6caa525c5cc4110892f2c57bf76220`, excluding `docs/` and `round2/`**, asserting identical output against `HEAD`:
-- **Primary hash (excluding `docs/` and `round2/`):** **`95` paths**, SHA-256 = `02099e340c95a1e7b4cf37d0f9016287513b37173c21fc5be209893da692f375`
-- **Stricter companion hash (also locking Round 1's 11 `docs/assets/*.png` files; excludes only `docs/round2_recon.md`, `docs/round2_architecture.md`, `docs/official/`, and `round2/`):** **`106` paths**, SHA-256 = `df6f3888f9bedac932f289f3c0c1170314c93011e65b783302d9df2f1ab57dc0`
+**Round 1 Immutability Test (106-path definition — locks Round 1 `docs/assets/*.png`):**  
+The repo root tree SHA (`1c79b150f4a6f7166385ee94571c2c0a20848edb`) changes as soon as `docs/` or `round2/` exist. **THE canonical Round 1 immutability definition** is the SHA-256 over the `git ls-tree -r` entries for all **106** Round 1 tracked paths at commit `e865b878cd6caa525c5cc4110892f2c57bf76220` — **including Round 1's 11 `docs/assets/*.png` files**, and excluding **only** Round 2 additions (`docs/round2_recon.md`, `docs/round2_architecture.md`, `docs/official/`, and `round2/`), asserted identical against `HEAD`:
+- **Canonical 106-path SHA-256:** `df6f3888f9bedac932f289f3c0c1170314c93011e65b783302d9df2f1ab57dc0`
 - Plus verify SHA-256 checksums for all **30 Round 1 `.pt` checkpoints + YuNet ONNX (31 weight files)**.
 
 ---
@@ -90,7 +89,9 @@ RGB Video Frame(s) [H, W, 3] + real timestamps t_k
 [round2/models/spo2_path_a.py]  Path A v2: Reference-Regression RoR (SAME spec in Python & MATLAB!)
    1. Linearize sRGB → linear; slow DC_{z,c} per zone/channel (excluding ae_awb_step_mask frames).
    2. Normalize x_{z,c}(t) = C_{z,c}(t)/DC_{z,c} - 1, bandpass [0.65, 3.2 Hz] (mask-safe).
-   3. Unit-RMS anchor a(t): compare (a) ensemble waveform, (b) leave-one-zone-out POS, (c) CHROM.
+   3. Anchor `a(t)` *(edit a — M1 ablation!)*: clinical HR error is ~10 BPM so anchor `f0` can be wrong.
+      Compare **(a) Round 1 OOF ensemble waveform**, **(b) leave-one-zone-out POS**, **(c) CHROM**,
+      and **(d) local `f0` peak search gated by SNR**; normalize `a(t)` to unit RMS.
    4. OLS regress x_{z,c}(t) ≈ β_{z,c} · a(t) + ε on unmasked frames → slope β_{z,c}, R²_{z,c}.
    5. Per-zone RoR = slope ratio (compare R/B, R/G, G/B on val; guard near-zero/opposite sign).
    6. Combine across 8 zones (right_cheek weighted by its own SQI!) by **weighted median**.
@@ -190,7 +191,7 @@ Mirror PDF MATLAB recipes; label emulated lux as **emulated** (not measured):
 
 ## 6. Three-Stage Training & MIL Losses
 
-- **M1 Baselines (Submission v0):** Round 1 HR passthrough; train-fold median SpO₂; Path A v2 reference-regression RoR (R/B vs R/G vs G/B; anchor = ensemble wave vs LOZO POS vs CHROM); **MIL baseline**.
+- **M1 Baselines (Submission v0):** Round 1 HR passthrough; train-fold median SpO₂; Path A v2 reference-regression RoR (R/B vs R/G vs G/B) with **anchor-source ablation** *(edit a: Round 1 ensemble / LOZO POS / CHROM / SNR-gated local `f0` peak search — required because clinical HR error is ~10 BPM so anchor `f0` can be wrong)*; **MIL baseline**.
 - **Stage 1 — HR confidence:** Freeze Round 1; train calibrator on **OOF / unseen windows** + C1/C4/C5/C7/motion degradations against rank-normalized `|HR_err|`. Verify reliability curve + Spearman `ρ`.
 - **Stage 2 — SpO₂ heads (5 CV folds):** Freeze Round 1 (OOF anchors for `tr_pool`). Fit Path A v2 via robust least squares (Huber/Theil–Sen) per train fold. Train semantic-tap SpO₂ head with:
   - **MIL for scalar-per-recording labels:** precision-weighted aggregate `μ_rec = Σ w_i μ_i / Σ w_i`, L1 loss on `|μ_rec − y_rec|`, within-recording stability penalty `λ_stab · mean_i |μ_i − sg(μ_rec)|`.
@@ -204,7 +205,7 @@ Mirror PDF MATLAB recipes; label emulated lux as **emulated** (not measured):
 
 ## 7. Evaluation Protocol, Ablations & Optional Items
 
-- **Metrics:** HR (BPM) & SpO₂ (%): MAE, RMSE, Pearson *r*, bias, repeated-measures Bland–Altman, uncertainty coverage, **ARMS**, **skill vs. train-fold median** (95% subject-cluster bootstrap CI, `n_boot ≥ 2000`). **Drop oracle per-subject constant & within-subject *r* on scalar-label datasets** (time-series datasets only).
+- **Metrics:** HR (BPM) & SpO₂ (%): MAE, RMSE, Pearson *r*, bias, repeated-measures Bland–Altman, uncertainty coverage, **ARMS**, **skill vs. train-fold median** (95% subject-cluster bootstrap CI, `n_boot ≥ 2000`). **Scalar-per-recording SpO₂ labels are evaluated at recording level; oracle per-subject constant & within-subject *r* are used ONLY on time-series labels (UBFC-1)** *(edit b)*.
 - **Mandatory v2 diagnostics:**
   1. **Risk–coverage curves** (MAE vs. coverage by SQI / `σ_total`) for **HR and SpO₂**, always beside unconditional (100%) metrics.
   2. **Sensitivity probe** (scale R vs. B pulsatile AC amplitude in real windows; require negative slope, else flag mean collapse).
@@ -232,15 +233,15 @@ Mirror PDF MATLAB recipes; label emulated lux as **emulated** (not measured):
 
 | Milestone | Target | Deliverables |
 |---|---|---|
-| **M0** | **23 Dec** | Plan committed on `round2-plan`; 4070 host handoff checklist (§10) executed; checksum manifest + aggregate-only audit; Pi timings; Regime L vs. M locked; organizer email sent |
-| **M1** | **28 Dec** | **Submission v0 end-to-end:** immutability & HR parity tests; **standalone `process_round2.m`** + `pathA_coeffs.mat` + parity test; **Path A v2** (ref-regression RoR, AE/AWB mask, 3 log-ratios); **MIL baseline** + median; eval harness; HDF5 v7.3 packager + validator |
-| **M2** | **4 Jan** | **OOF anchors** (unit-tested); **semantic-tap SpO₂ head** (+ Stage 1 HR conf); **5 CV-fold head ensemble** (epistemic + Laplace `σ`); **evidence-accumulating causal Kalman** + `10/20/30/60 s` curve; core ablations (incl. single-fold hidden tap) |
-| **M3** | **9 Jan** | Tiered raw-video C1–C7 + fairness slices; **sensitivity probe**; **risk–coverage curves**; **`P-Full` / `P-Edge` / `P-Classical` profiles**; Stage 3 + HR guard; 3 seeds |
-| **M4** | **12 Jan** | Freeze; **single locked test-set run**; CSV/LaTeX tables & figures; IEEE draft; ONNX parity smoke test |
+| **M0** | **23 Dec** | Plan committed on `round2-plan`; 4070 host handoff checklist (§10) executed; checksum manifest + aggregate-only audit; **verify whether raw videos survive for Sri Ramachandra & produce dataset × constraint testability matrix** *(edit c)*; **time Round 1 30-fold ensemble on Raspberry Pi** *(edit e)*; Regime L vs. M locked; organizer email sent |
+| **M1** | **28 Dec** | **Submission v0 end-to-end:** 106-path immutability & per-device (`1e-5`) / cross-device *(edit d)* HR parity tests; **standalone `process_round2.m`** + `pathA_coeffs.mat` + parity test; **Path A v2** (ref-regression RoR, AE/AWB mask, 3 log-ratios) + **anchor-source ablation** *(edit a: Round 1 ensemble / LOZO POS / CHROM / SNR-gated local `f0` peak search)*; **MIL baseline** + median; eval harness *(edit b: recording-level for scalar labels; oracle/within-r on UBFC-1 only)*; HDF5 v7.3 packager + validator |
+| **M2** | **4 Jan** | **OOF anchors** (unit-tested); **semantic-tap SpO₂ head** (+ Stage 1 HR conf); **5 CV-fold head ensemble** (epistemic + Laplace `σ`); **evidence-accumulating causal Kalman** + `10/20/30/60 s` curve; **extension + single-fold smoke test on Raspberry Pi** *(edit e)*; core ablations (incl. single-fold hidden tap) |
+| **M3** | **9 Jan** | Tiered raw-video C1–C7 + fairness slices; **sensitivity probe**; **risk–coverage curves**; **`P-Full` / `P-Edge` / `P-Classical` profiles** (incl. cross-device parity check per *edit d*); Stage 3 + HR guard; 3 seeds |
+| **M4** | **12 Jan** | Freeze; **single locked test-set run**; CSV/LaTeX tables & figures; IEEE draft; ONNX parity check |
 | **M5** | **14 Jan** | Clean-machine dry run; buffer; **submit ≤ 16 Jan 2027** |
 
-**Cut order if behind:** (0) optional Welch HR fusion & conformal intervals → (1) ONNX/Pi beyond parity smoke test → (2) BP stub polish → (3) Stage 3 → (4) Transformer → 1-D conv → (5) learned `σ` → bucketed `σ`.  
-**Never cut:** Round 1 immutability (tracked-path hash excluding `docs/` and `round2/`), HR parity, OOF anchor test, baselines, Path A v2 + sensitivity probe, subject-wise eval + risk–coverage, HDF5 v7.3 validator, IEEE report.
+**Cut order if behind:** (0) optional Welch HR fusion & conformal intervals → (1) MATLAB ONNX importer / non-Pi deployment extras → (2) BP stub polish → (3) Stage 3 → (4) Transformer → 1-D conv → (5) learned `σ` → bucketed `σ`.  
+**Never cut:** **106-path Round 1 immutability**, **per- & cross-device HR parity**, **Raspberry Pi M0 timing & M2 smoke test** *(edit e)*, OOF anchor test, baselines, Path A v2 + anchor ablation + sensitivity probe, subject-wise eval + risk–coverage, HDF5 v7.3 validator, IEEE report.
 
 ---
 
@@ -252,8 +253,8 @@ Execute in exact order on the **RTX 4070 host** (implementation does NOT run on 
 |---:|---|---|---|
 | **1** | Clone/pull repo and checkout branch `round2-plan`; verify Round 1 parent commit `e865b878cd6caa525c5cc4110892f2c57bf76220` | Synced workspace on `round2-plan` | Confirms single source of truth before coding |
 | **2** | Run `python --version`, `pip freeze > env_4070.txt`, `nvidia-smi`; check `matlab` and `ffmpeg` availability | Pinned environment snapshot + GPU/tool flags | Fixes package pins; confirms CUDA training, C5 `ffmpeg` H.264 capability, and MATLAB parity runner |
-| **3** | Verify Round 1 immutability hash over `git ls-tree -r e865b878...` **excluding `docs/` and `round2/`** (expect `95` paths, `02099e340c95a1e7b4cf37d0f9016287513b37173c21fc5be209893da692f375`; plus `106`-path check `df6f3888f9bedac932f289f3c0c1170314c93011e65b783302d9df2f1ab57dc0` protecting `docs/assets/`) and verify all 31 checkpoint SHA-256 hashes | PASS / FAIL integrity gate | Hard stop/go gate before any Round 2 adapter or training run |
+| **3** | Verify the canonical **106-path Round 1 immutability hash** over `git ls-tree -r e865b878...` (including `docs/assets/*.png`; excluding only `docs/round2_recon.md`, `docs/round2_architecture.md`, `docs/official/`, and `round2/`; expected SHA-256 `df6f3888f9bedac932f289f3c0c1170314c93011e65b783302d9df2f1ab57dc0`) and verify all 31 checkpoint SHA-256 hashes | PASS / FAIL integrity gate | Hard stop/go gate before any Round 2 adapter or training run |
 | **4** | Supply Google Drive dataset link directly in the 4070 session, store **only** in a git-ignored local config, download dataset **outside the repo**, and generate SHA-256 checksum manifest | Local checksum manifest + aggregate counts/bytes (no subject filenames in logs) | Verifies download integrity & data-compliance isolation |
-| **5** | Run **aggregate-only** dataset audit across Sri Ramachandra `SpO2`, MCD-rPPG `saturation`, UBFC-1 (`gtdump.xmp`), UBFC-2 (HR only), `rppg_biases` (HR only): real vs. hardcoded `98.0`, sentinels (`0`/`127`), dropout, Fitzpatrick/Von Luschan + ITA bins, age `60–70+` vs. `55–59` count, SpO₂ range/variance | Aggregate-only audit JSON (zero row-level patient metadata) | **(a)** Selects **Regime L** (`< 30` real SpO₂ subjects) vs. **Regime M** (`≥ 30`); **(b)** enables/disables **per-source offset `δ_src`** (only if MCD `saturation` verified real); **(c)** marks powered vs. underpowered C2/C6 slices; **(d)** decides whether public UBFC-1 must be downloaded |
-| **6** | Run **Raspberry Pi** timing benchmark (or CPU ORT proxy if Pi unavailable) for `v5` 5-fold vs. single canonical fold + 5 SpO₂ heads | Latency (ms/window), peak RAM, **RTF** | Chooses exact **`P-Edge`** model meeting **`RTF ≤ 0.5`** |
-| **7** | Confirm missing *"earlier edits a–e"*, send/check organizer email (copying `sp-competitions@listserv.ieee.org`), lock Round 1 exact 93 held-out subject IDs, and begin **M1** | M1 submission v0 fallback + locked splits | Unlocks M2 (OOF anchors, semantic-tap head, 5-CV-fold ensemble, evidence accumulation) |
+| **5** | Run **aggregate-only** dataset audit across Sri Ramachandra `SpO2`, MCD-rPPG `saturation`, UBFC-1 (`gtdump.xmp`), UBFC-2 (HR only), `rppg_biases` (HR only): real vs. hardcoded `98.0`, sentinels (`0`/`127`), dropout, Fitzpatrick/Von Luschan + ITA bins, age `60–70+` vs. `55–59` count, SpO₂ range/variance; **check whether raw videos survive for Sri Ramachandra and build a dataset × constraint (`C1–C7`) testability matrix** *(edit c)* | Aggregate-only audit JSON + constraint-testability table (zero row-level patient metadata) | **(a)** Selects **Regime L** (`< 30` real SpO₂ subjects) vs. **Regime M** (`≥ 30`); **(b)** enables/disables **per-source offset `δ_src`** (only if MCD `saturation` verified real); **(c)** marks powered vs. underpowered C2/C6 slices; **(d)** determines which constraints can run raw-video vs. cached-trace only and whether UBFC-1 must be downloaded |
+| **6** | On the **Raspberry Pi**, time the **Round 1 30-fold ensemble** *(edit e)* plus `v5` 5-fold vs. single canonical fold (and schedule the **M2 extension + single-fold Pi smoke test**) | Latency (ms/window), peak RAM, **RTF** (plus cross-device parity vs. GPU/CPU per *edit d*) | Chooses exact **`P-Edge`** model meeting **`RTF ≤ 0.5`** and sets Pi smoke-test baseline for M2 |
+| **7** | Send/check organizer email (copying `sp-competitions@listserv.ieee.org`), lock Round 1 exact 93 held-out subject IDs, and begin **M1** (incl. anchor-source ablation per *edit a*, recording-level scalar eval per *edit b*, standalone `process_round2.m`, Path A v2, MIL baseline, HDF5 v7.3 `.mat` packager/validator) | M1 submission v0 fallback + locked splits | Unlocks M2 (OOF anchors, semantic-tap head, 5-CV-fold ensemble, evidence accumulation, Pi single-fold + extension smoke test) |
