@@ -1,0 +1,6 @@
+# Never commit recordings, labels, per-person predictions or trained runs
+runs/
+*.npz
+*.npy
+*.csv
+*.pt
